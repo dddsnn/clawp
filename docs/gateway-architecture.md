@@ -84,6 +84,27 @@ later component has trouble shutting down. Each repository agent similarly
 owns the lifecycle of its store, tools, channels, active session, and
 unread-message task.
 
+### Agent construction boundary
+
+`Agent` requires a `tool_client_factory(agent, extra_env_getter)` callable rather
+than assembling the concrete MCP client itself. `AgentRepository` supplies the
+production default, `functools.partial(tool.Client, config)`, through the same
+construction path for discovered and newly hatched agents. Callers can override
+that factory to construct an agent with local tools without SSH or filesystem
+MCP processes. Direct `Agent` callers must supply a factory explicitly.
+
+The factory runs synchronously during agent construction. It receives the agent
+identity/state/workspace and an async getter for the current channels' shell
+environment. It must defer use of that getter until runtime, when channel
+routing is initialized. The getter is still evaluated on each shell execution,
+so channel additions/removals are reflected without reconstructing the client.
+
+`Agent` retains lifecycle ownership of the returned client, real channel router,
+stores and sessions. The normal `tool.Client` still owns server composition,
+filtering/options, required configuration files and MCP startup/shutdown. The
+factory is only a construction seam; it does not change onboarding, persistence
+formats, transaction coordination or lifecycle order.
+
 ## Agent aggregate and persistence
 
 `AgentRepository` treats each directory below `<files_base_dir>/agents/` as an

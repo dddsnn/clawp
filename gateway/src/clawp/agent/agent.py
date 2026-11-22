@@ -37,6 +37,11 @@ if t.TYPE_CHECKING:
     from .. import provider as prov
 
 
+type ToolClientFactory = cl_abc.Callable[
+    [Agent, cl_abc.Callable[[], cl_abc.Awaitable[dict[str, str]]]], tool.Client
+]
+
+
 class Agent(file.InfoProvider):
     """
     An agent.
@@ -54,6 +59,11 @@ class Agent(file.InfoProvider):
     An agent is an asynchronous context manager that manages its SessionsStore
     to persist messages in its session, manages its MCP client, and ensures
     sessions are properly opened and closed.
+
+    tool_client_factory constructs the owned tool client from this agent and
+    an async getter for channel-provided shell environment variables. The
+    factory runs during construction, before channels or sessions are ready;
+    it must defer use of the environment getter until the client is running.
     """
 
     MAX_REQUEST_COMPACTION_SUMMARY_ATTEMPTS = 5
@@ -69,6 +79,7 @@ class Agent(file.InfoProvider):
         memory_store: store.MemoryStore,
         channels: list[chan.Channel],
         provider: prov.Provider,
+        tool_client_factory: ToolClientFactory,
     ) -> None:
         self._logger = logging.getLogger(type(self).__name__)
         if not workspace_dir.is_dir():
@@ -78,10 +89,8 @@ class Agent(file.InfoProvider):
         self._workspace_dir = workspace_dir
         self._sessions_store = sessions_store
         self.memory_store = memory_store
-        self._mcp_client = tool.Client(
-            config=config,
-            agent=self,
-            extra_env_getter=self._collect_channel_extra_env,
+        self._mcp_client = tool_client_factory(
+            self, self._collect_channel_extra_env
         )
         self._channel_router = chan.ChannelRouter(self, channels)
         self._session_factory = ft.partial(
