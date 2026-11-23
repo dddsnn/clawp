@@ -160,7 +160,20 @@ class TestInbox:
                 m.content for m in provider.requests[1] if m.role == "user"
             ] == ["first", "second"]
 
-    async def test_router_can_stop_before_reader_tasks_first_run(self, router):
+    async def test_router_can_stop_before_reader_tasks_first_run(
+        self, router, monkeypatch
+    ):
         router, _ = router
+        async def incoming():
+            await asyncio.Future()
+            yield
+
+        # No startup I/O yields: cancellation may precede first reader run.
+        for channel in router.channels.values():
+            monkeypatch.setattr(channel, "start", AsyncMock())
+            monkeypatch.setattr(channel, "stop", AsyncMock())
+            monkeypatch.setattr(channel, "incoming_messages", incoming)
         async with router:
             pass
+        for channel in router.channels.values():
+            channel.stop.assert_awaited_once()
