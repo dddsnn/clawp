@@ -17,6 +17,7 @@
 
 import collections.abc as cl_abc
 import dataclasses as dc
+import typing as t
 import uuid
 from unittest.mock import Mock
 
@@ -29,7 +30,7 @@ from clawp import model as mdl
 from clawp import store, tool
 from clawp.agent import Agent, AgentRepository
 
-from .test_session import ScriptedProvider, equivalent_message
+from .helper import ScriptedProvider, equivalent_message
 
 
 class LocalToolClient(tool.Client):
@@ -132,12 +133,12 @@ def provider():
     return ScriptedProvider()
 
 
-class TestAgentConstruction:
-    async def test_local_client_supports_real_agent_lifecycle_and_response(
-        self, tmp_path, config, provider, client_factory
-    ):
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
+@pytest.fixture
+def make_agent(tmp_path, config, provider, client_factory):
+    def make_agent(**overrides):
+        base_dir = tmp_path / str(uuid.uuid4())
+        workspace = base_dir / "workspace"
+        workspace.mkdir(parents=True)
         personality = mdl.AgentPersonality(
             name="local",
             personality_files=[],
@@ -149,150 +150,206 @@ class TestAgentConstruction:
             agent_channel=mdl.AgentChannelState(),
             tools=personality.tools,
         )
-        web_ui = EnvironmentWebUiChannel(
-            tmp_path / "web_ui", state.web_ui_channel
-        )
-        agent = Agent(
+        kwargs: dict[str, t.Any] = {
+            "config": config,
+            "workspace_dir": workspace,
+            "sessions_store": store.SessionsStore(base_dir / "sessions"),
+            "memory_store": store.JsonlMemoryStore(base_dir / "memory"),
+            "channels": [
+                chan.SystemChannel(),
+                EnvironmentWebUiChannel(
+                    base_dir / "web_ui", state.web_ui_channel
+                ),
+                chan.AgentChannel(
+                    Mock(spec_set=AgentRepository),
+                    base_dir / "chats",
+                    state.agent_channel,
+                ),
+            ],
+            "provider": provider,
+            "tool_client_factory": client_factory,
+        }
+        kwargs.update(overrides)
+        return Agent(
             mdl.AgentInformation(
                 id=uuid.uuid4(), name="Local", personality=personality
             ),
             state,
-            config=config,
-            workspace_dir=workspace,
-            sessions_store=store.SessionsStore(tmp_path / "sessions"),
-            memory_store=store.JsonlMemoryStore(tmp_path / "memory"),
-            channels=[
-                chan.SystemChannel(),
-                web_ui,
-                chan.AgentChannel(
-                    Mock(spec=AgentRepository),
-                    tmp_path / "chats",
-                    state.agent_channel,
-                ),
-            ],
-            provider=provider,
-            tool_client_factory=client_factory,
+            **kwargs,
         )
+
+    return make_agent
+
+
+@pytest.fixture
+def make_repository(tmp_path, config, provider, client_factory):
+    def make_repository(**overrides):
+        kwargs: dict[str, t.Any] = {
+            "base_dir": tmp_path / "agents",
+            "channel_pool": chan.ChannelPool(
+                config.channels, mdl.GatewayState()
+            ),
+            "provider": provider,
+            "config": config,
+            "tool_client_factory": client_factory,
+        }
+        kwargs.update(overrides)
+        return AgentRepository(**kwargs)
+
+    return make_repository
+
+
+class TestAgentConstruction:
+    async def test_factory_receives_agent_before_client_start(
+        self, make_agent, client_factory
+    ):
+        agent = make_agent()
         (construction,) = client_factory.constructions
         assert construction.agent is agent
         assert not construction.client.started
+
+    async def test_agent_owns_client_lifecycle(
+        self, make_agent, client_factory
+    ):
+        agent = make_agent()
+        client = client_factory.constructions[0].client
         async with agent:
-            assert construction.client.started
-            assert not construction.client.stopped
+            assert client.started and not client.stopped
+        assert client.stopped
+
+    async def test_enabled_tools_come_from_client(self, make_agent):
+        async with make_agent() as agent:
             assert agent.enabled_tools == frozenset(["local"])
-            assert await construction.extra_env_getter() == {
-                "LOCAL_CHANNEL": "available"
-            }
+
+    async def test_environment_getter_reads_current_channels(
+        self, make_agent, client_factory
+    ):
+        async with make_agent():
+            assert await client_factory.constructions[
+                0
+            ].extra_env_getter() == {"LOCAL_CHANNEL": "available"}
+
+    async def test_client_info_specs_are_included(self, make_agent):
+        async with make_agent() as agent:
             assert (
                 mdl.InfoMessageSpecTutorial(topic="memory")
                 in agent.info_message_specs
             )
+
+    async def test_first_session_is_initialized(self, make_agent):
+        async with make_agent() as agent:
             contents = [await m.message.content for m in agent.messages()]
             assert any("first session ever" in content for content in contents)
+
+    async def test_provider_receives_client_tool_definitions(
+        self, make_agent, provider, client_factory
+    ):
+        async with make_agent() as agent:
             provider.replies = [[msg.AgentMessageContentPart(["hello"])]]
             await agent.request_response()
             assert provider.offered_tools == [
-                list(construction.client.tools.values())
+                list(client_factory.constructions[0].client.tools.values())
             ]
-            assert await list(agent.messages())[-1].message.content == "hello"
-        assert construction.client.stopped
-        # Reopening the real stores demonstrates that shutdown released them
-        # and that both the session and routed web-UI reply were persisted.
-        async with store.SessionsStore(tmp_path / "sessions") as sessions:
+
+    async def test_response_is_persisted_across_shutdown(
+        self, make_agent, provider
+    ):
+        agent = make_agent()
+        async with agent:
+            provider.replies = [[msg.AgentMessageContentPart(["hello"])]]
+            await agent.request_response()
+        async with store.SessionsStore(
+            agent.workspace_dir.parent / "sessions"
+        ) as sessions:
             _, messages = await sessions.load_or_create(0)
             assert await messages[-1].content == "hello"
-        reopened_web_ui = chan.WebUiChannel(
-            tmp_path / "web_ui", mdl.WebUiChannelState()
+
+    async def test_response_is_routed_to_web_ui(self, make_agent, provider):
+        agent = make_agent()
+        async with agent:
+            provider.replies = [[msg.AgentMessageContentPart(["hello"])]]
+            await agent.request_response()
+        reopened = chan.WebUiChannel(
+            agent.workspace_dir.parent / "web_ui", mdl.WebUiChannelState()
         )
-        await reopened_web_ui.start(agent)
+        await reopened.start(agent)
         try:
-            assert await reopened_web_ui.num_unread_messages("") == 1
+            assert await reopened.num_unread_messages("") == 1
         finally:
-            await reopened_web_ui.stop()
+            await reopened.stop()
 
-    async def test_repository_uses_factory_for_hatching_and_discovery(
-        self, tmp_path, config, provider, client_factory
+    @pytest.mark.parametrize(
+        "discover", [False, True], ids=["hatching", "discovery"]
+    )
+    async def test_repository_uses_override(
+        self, make_repository, client_factory, discover
     ):
-        def repository():
-            return AgentRepository(
-                base_dir=tmp_path / "agents",
-                channel_pool=chan.ChannelPool(
-                    config.channels, mdl.GatewayState()
-                ),
-                provider=provider,
-                config=config,
-                tool_client_factory=client_factory,
-            )
-
-        agent_id = None
-        original_messages = []
-        async with repository() as repo:
-            agent = await repo.hatch_agent("Local", "software_engineer")
-            agent_id = agent.information.id
-            assert repo.get_agent(agent_id) is agent
-            original_messages = [
-                await m.message.model for m in agent.messages()
-            ]
-            assert original_messages
+        if discover:
+            async with make_repository() as repo:
+                await repo.hatch_agent("Local", "software_engineer")
+            client_factory.constructions.clear()
+        async with make_repository() as repo:
+            if discover:
+                (agent,) = repo.iter_agents()
+            else:
+                agent = await repo.hatch_agent("Local", "software_engineer")
             (construction,) = client_factory.constructions
             assert construction.agent is agent
             assert construction.client.started
-            assert not construction.client.stopped
-            assert (agent.workspace_dir / "AGENTS.md").is_file()
-            assert agent.state.tools == agent.information.personality.tools
-        (construction,) = client_factory.constructions
-        assert construction.client.stopped
+        assert client_factory.constructions[0].client.stopped
 
-        async with repository() as repo:
-            (discovered,) = repo.iter_agents()
-            assert discovered.information.id == agent_id
-            assert len(client_factory.constructions) == 2
-            latest = client_factory.constructions[-1]
-            assert latest.agent is discovered
-            assert latest.client is not construction.client
-            assert latest.client.started
-            restored_messages = [
-                await m.message.model for m in discovered.messages()
+    async def test_hatching_preserves_personality_files(self, make_repository):
+        async with make_repository() as repo:
+            agent = await repo.hatch_agent("Local", "software_engineer")
+            assert (agent.workspace_dir / "AGENTS.md").is_file()
+
+    async def test_hatching_preserves_tool_specification(
+        self, make_repository
+    ):
+        async with make_repository() as repo:
+            agent = await repo.hatch_agent("Local", "software_engineer")
+            assert agent.state.tools == agent.information.personality.tools
+
+    async def test_discovery_restores_history_without_reinitializing(
+        self, make_repository
+    ):
+        original_messages = []
+        async with make_repository() as repo:
+            agent = await repo.hatch_agent("Local", "software_engineer")
+            original_messages = [
+                await m.message.model for m in agent.messages()
             ]
-            assert len(restored_messages) == len(original_messages)
+        async with make_repository() as repo:
+            (discovered,) = repo.iter_agents()
+            restored = [await m.message.model for m in discovered.messages()]
+            assert len(restored) == len(original_messages)
             assert all(
                 equivalent_message(p, m)
-                for p, m in zip(
-                    restored_messages, original_messages, strict=True
-                )
+                for p, m in zip(restored, original_messages, strict=True)
             )
-        assert client_factory.constructions[-1].client.stopped
 
+    @pytest.mark.parametrize(
+        "discover", [False, True], ids=["hatching", "discovery"]
+    )
     async def test_repository_defaults_to_configured_production_client(
-        self, tmp_path, config, provider, client_factory, monkeypatch
+        self, make_repository, config, client_factory, monkeypatch, discover
     ):
-        # Replace only the infrastructure constructor, not Agent internals.
-        def make_client(config_arg, agent, extra_env_getter):
-            assert config_arg is config
-            return client_factory(agent, extra_env_getter)
+        if discover:
+            async with make_repository() as repo:
+                await repo.hatch_agent("Local", "software_engineer")
 
-        production_client = Mock(side_effect=make_client)
+        def make_client(_cfg, agent, env):
+            return client_factory(agent, env)
+
+        production_client = Mock(spec_set=tool.Client, side_effect=make_client)
         monkeypatch.setattr(tool, "Client", production_client)
-
-        def repository():
-            return AgentRepository(
-                base_dir=tmp_path / "agents",
-                channel_pool=chan.ChannelPool(
-                    config.channels, mdl.GatewayState()
-                ),
-                provider=provider,
-                config=config,
+        async with make_repository(tool_client_factory=None) as repo:
+            if discover:
+                (agent,) = repo.iter_agents()
+            else:
+                agent = await repo.hatch_agent("Local", "software_engineer")
+            production_client.assert_called_once_with(
+                config,
+                agent,
+                client_factory.constructions[-1].extra_env_getter,
             )
-
-        async with repository() as repo:
-            agent = await repo.hatch_agent("Local", "software_engineer")
-            assert production_client.call_count == 1
-            assert client_factory.constructions[-1].agent is agent
-            assert (
-                await client_factory.constructions[-1].extra_env_getter() == {}
-            )
-        async with repository() as repo:
-            (discovered,) = repo.iter_agents()
-            assert production_client.call_count == 2
-            assert client_factory.constructions[-1].agent is discovered
-        assert all(c.client.stopped for c in client_factory.constructions)

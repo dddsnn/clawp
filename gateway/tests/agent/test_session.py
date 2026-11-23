@@ -29,29 +29,9 @@ from clawp import channel as chan
 from clawp import file, store, tool, util
 from clawp import message as msg
 from clawp import model as mdl
-from clawp import provider as prov
 from clawp.agent.session import Session
 
-
-class ScriptedProvider(prov.Provider):
-    """Record finalized request contexts and stream one scripted reply each."""
-
-    def __init__(self):
-        self.replies = []
-        self.requests = []
-        self.offered_tools = []
-
-    async def stream_agent_message(self, message_parts, messages, tools):
-        self.requests.append([await message.model for message in messages])
-        self.offered_tools.append(list(tools))
-        reply = self.replies.pop(0)
-
-        async def stream():
-            for part in reply:
-                await message_parts.append(part)
-            await message_parts.finalize()
-
-        return stream()
+from .helper import ScriptedProvider, equivalent_message
 
 
 class RecordingSender(chan.MessageSender):
@@ -108,14 +88,6 @@ def lookup_call():
             )
         ]
     )
-
-
-def equivalent_message(left: mdl.Message | None, right: mdl.Message | None):
-    if left is None or right is None:
-        return False
-    # Persistence truncates timestamps to milliseconds; compare their serialized
-    # representation rather than the higher-precision in-memory instants.
-    return left.model_dump(mode="json") == right.model_dump(mode="json")
 
 
 class TestSession:
