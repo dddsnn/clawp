@@ -15,11 +15,12 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with clawp. If not, see <https://www.gnu.org/licenses/>.
 
+import asyncio
 import collections.abc as cl_abc
 import dataclasses as dc
 import typing as t
 import uuid
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import mcp.types
 import pytest
@@ -29,6 +30,7 @@ from clawp import message as msg
 from clawp import model as mdl
 from clawp import store, tool
 from clawp.agent import Agent, AgentRepository
+from clawp.agent import session as sess
 
 from .helper import ScriptedProvider, equivalent_message
 
@@ -353,3 +355,221 @@ class TestAgentConstruction:
                 agent,
                 client_factory.constructions[-1].extra_env_getter,
             )
+
+
+@pytest.fixture
+def lifecycle_dependencies(make_agent, monkeypatch):
+    # Mock only collaborator boundaries; no Agent private attributes replaced.
+    dependencies = Mock()
+    sessions = Mock(spec_set=store.SessionsStore)
+    client = Mock(spec_set=tool.Client)
+    router = Mock(spec_set=chan.ChannelRouter)
+    for name, dependency in [
+        ("store", sessions),
+        ("client", client),
+        ("router", router),
+    ]:
+        dependency.__aenter__ = AsyncMock(return_value=dependency)
+        dependency.__aexit__ = AsyncMock(return_value=False)
+        dependencies.attach_mock(dependency.__aenter__, name + "_start")
+        dependencies.attach_mock(dependency.__aexit__, name + "_stop")
+    # Session loading fails before constructing a session, after all three
+    # dependencies enter. Other cases fail in an earlier dependency instead.
+    sessions.get_active_session_seq.side_effect = ValueError(
+        "session load failed"
+    )
+    monkeypatch.setattr(chan, "ChannelRouter", Mock(return_value=router))
+
+    def make_client(*_args):
+        return client
+
+    agent = make_agent(
+        sessions_store=sessions, tool_client_factory=make_client
+    )
+    return agent, dependencies, sessions, client, router
+
+
+class TestAgentStartupCleanup:
+    @pytest.mark.parametrize(
+        "failed", ["store", "client", "router", "session"]
+    )
+    async def test_failed_startup_unwinds_entered_dependencies(
+        self, lifecycle_dependencies, failed
+    ):
+        agent, calls, sessions, client, router = lifecycle_dependencies
+        deps = {"store": sessions, "client": client, "router": router}
+        if failed != "session":
+            deps[failed].__aenter__.side_effect = ValueError("startup failed")
+        with pytest.raises(ValueError):
+            await agent.__aenter__()
+        starts = ["store", "client", "router"]
+        entered = (
+            starts if failed == "session" else starts[: starts.index(failed)]
+        )
+        attempted = (
+            starts
+            if failed == "session"
+            else starts[: starts.index(failed) + 1]
+        )
+        assert [c[0] for c in calls.mock_calls] == [
+            name + "_start" for name in attempted
+        ] + [name + "_stop" for name in reversed(entered)]
+
+    async def test_cleanup_error_does_not_hide_startup_error_or_skip_store(
+        self, lifecycle_dependencies
+    ):
+        agent, _, sessions, client, _ = lifecycle_dependencies
+        client.__aexit__.side_effect = RuntimeError("cleanup failed")
+        with pytest.raises(ValueError, match="session load failed"):
+            await agent.__aenter__()
+        sessions.__aexit__.assert_awaited_once()
+
+    async def test_startup_cancellation_unwinds_entered_dependencies(
+        self, lifecycle_dependencies
+    ):
+        agent, _, sessions, client, _ = lifecycle_dependencies
+        client.__aenter__.side_effect = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await agent.__aenter__()
+        sessions.__aexit__.assert_awaited_once()
+
+
+@pytest.fixture
+def loaded_lifecycle(lifecycle_dependencies, monkeypatch, make_agent):
+    agent, calls, sessions, client, router = lifecycle_dependencies
+    sessions.get_active_session_seq.side_effect = None
+    sessions.get_active_session_seq.return_value = 0
+    session = Mock(spec_set=sess.Session)
+    session.load = AsyncMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    tx = AsyncMock(spec_set=sess.SessionTransaction)
+    tx.__aenter__.return_value = tx
+    tx.num_messages = 1
+    session.transaction = AsyncMock(return_value=tx)
+    monkeypatch.setattr(sess, "Session", Mock(return_value=session))
+
+    def make_client(*_args):
+        return client
+
+    agent = make_agent(
+        sessions_store=sessions, tool_client_factory=make_client
+    )
+    calls.attach_mock(session.__aenter__, "session_start")
+    calls.attach_mock(session.__aexit__, "session_stop")
+    return agent, calls, sessions, client, router, session, tx
+
+
+class TestAgentShutdown:
+    async def test_dependencies_stop_in_reverse_startup_order(
+        self, loaded_lifecycle
+    ):
+        agent, calls, *_ = loaded_lifecycle
+        async with agent:
+            pass
+        assert [c[0] for c in calls.mock_calls] == [
+            "store_start",
+            "client_start",
+            "router_start",
+            "session_start",
+            "session_stop",
+            "router_stop",
+            "client_stop",
+            "store_stop",
+        ]
+
+    async def test_initialization_failure_closes_entered_session(
+        self, loaded_lifecycle
+    ):
+        agent, calls, _, _, _, session, tx = loaded_lifecycle
+        tx.__aenter__.side_effect = ValueError("onboarding failed")
+        with pytest.raises(ValueError, match="onboarding failed"):
+            await agent.__aenter__()
+        session.__aexit__.assert_awaited_once()
+        assert [c[0] for c in calls.mock_calls][-4:] == [
+            "session_stop",
+            "router_stop",
+            "client_stop",
+            "store_stop",
+        ]
+
+    async def test_session_entry_failure_only_unwinds_entered_dependencies(
+        self, loaded_lifecycle
+    ):
+        agent, _, sessions, client, router, session, _ = loaded_lifecycle
+        session.__aenter__.side_effect = ValueError("session start failed")
+        with pytest.raises(ValueError, match="session start failed"):
+            await agent.__aenter__()
+        session.__aexit__.assert_not_awaited()
+        router.__aexit__.assert_awaited_once()
+        client.__aexit__.assert_awaited_once()
+        sessions.__aexit__.assert_awaited_once()
+
+    @pytest.mark.parametrize("failed", ["session", "router", "client"])
+    async def test_shutdown_error_does_not_skip_remaining_cleanup(
+        self, loaded_lifecycle, failed
+    ):
+        agent, _, sessions, client, router, session, _ = loaded_lifecycle
+        deps = {"session": session, "router": router, "client": client}
+        deps[failed].__aexit__.side_effect = RuntimeError("shutdown failed")
+        async with agent:
+            pass
+        sessions.__aexit__.assert_awaited_once()
+        client.__aexit__.assert_awaited_once()
+        router.__aexit__.assert_awaited_once()
+
+    async def test_cleanup_preserves_body_exception(self, loaded_lifecycle):
+        agent, _, sessions, *_ = loaded_lifecycle
+        with pytest.raises(ValueError, match="body failed"):
+            async with agent:
+                raise ValueError("body failed")
+        args = sessions.__aexit__.await_args.args
+        assert args[0] is ValueError
+        assert str(args[1]) == "body failed"
+
+    async def test_shutdown_timeout_does_not_skip_remaining_cleanup(
+        self, loaded_lifecycle, monkeypatch
+    ):
+        agent, _, sessions, _, router, _, _ = loaded_lifecycle
+        timeout = asyncio.timeout
+
+        def immediate_router_timeout(delay):
+            return timeout(0 if delay == 5 else delay)
+
+        async def never_exits(*_args):
+            await asyncio.Future()
+
+        monkeypatch.setattr(asyncio, "timeout", immediate_router_timeout)
+        router.__aexit__.side_effect = never_exits
+        async with agent:
+            pass
+        sessions.__aexit__.assert_awaited_once()
+
+    async def test_cancellation_of_body_still_cleans_up(
+        self, loaded_lifecycle
+    ):
+        agent, _, sessions, client, router, session, _ = loaded_lifecycle
+        with pytest.raises(asyncio.CancelledError):
+            async with agent:
+                raise asyncio.CancelledError()
+        session.__aexit__.assert_awaited_once()
+        router.__aexit__.assert_awaited_once()
+        client.__aexit__.assert_awaited_once()
+        sessions.__aexit__.assert_awaited_once()
+
+
+class TestRealStartupCleanup:
+    async def test_client_start_failure_releases_real_store(self, make_agent):
+        client = Mock(spec_set=tool.Client)
+        client.__aenter__ = AsyncMock(side_effect=ValueError("client failed"))
+
+        def make_client(*_args):
+            return client
+
+        agent = make_agent(tool_client_factory=make_client)
+        with pytest.raises(ValueError, match="client failed"):
+            await agent.__aenter__()
+        async with store.SessionsStore(
+            agent.workspace_dir.parent / "sessions"
+        ) as sessions:
+            assert sessions.get_active_session_seq() == 0

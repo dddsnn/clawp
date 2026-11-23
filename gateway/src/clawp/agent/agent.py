@@ -22,6 +22,7 @@ import functools as ft
 import itertools as it
 import logging
 import pathlib
+import sys
 import typing as t
 
 import whenever as we
@@ -101,6 +102,7 @@ class Agent(file.InfoProvider):
             provider=provider,
             mcp_client=self._mcp_client,
         )
+        self._exit_stack = contextlib.AsyncExitStack()
         self._process_unread_chats_task = None
         self._sessions: list[sess.Session] = []
         self._active_session_lock = asyncio.Lock()
@@ -162,45 +164,63 @@ class Agent(file.InfoProvider):
         return f"<Agent {self.information.name} ({self.information.id})>"
 
     async def __aenter__(self) -> t.Self:
-        await self._sessions_store.__aenter__()
-        await self._mcp_client.__aenter__()
-        await self._channel_router.__aenter__()
-        await self._load_sessions()
-        self._process_unread_chats_task = asyncio.create_task(
-            self._process_unread_chats()
-        )
+        await self._exit_stack.__aenter__()
+        try:
+            await self._enter_dependency(
+                self._sessions_store, 10, "message store"
+            )
+            await self._enter_dependency(self._mcp_client, 10, "MCP client")
+            await self._enter_dependency(
+                self._channel_router, 5, "channel router"
+            )
+            await self._load_sessions()
+            self._process_unread_chats_task = asyncio.create_task(
+                self._process_unread_chats()
+            )
+        except BaseException:
+            await self._exit_stack.__aexit__(*sys.exc_info())
+            raise
         return self
 
     async def __aexit__(self, *args) -> bool:
-        assert self._process_unread_chats_task is not None
+        await self._exit_stack.__aexit__(*args)
+        return False
+
+    async def _enter_dependency(
+        self, dependency, timeout, description
+    ) -> None:
+        await dependency.__aenter__()
+        self._exit_stack.push_async_exit(
+            ft.partial(self._exit_dependency, dependency, timeout, description)
+        )
+
+    async def _exit_dependency(
+        self, dependency, timeout, description, *args
+    ) -> bool:
+        try:
+            async with asyncio.timeout(timeout):
+                await dependency.__aexit__(*args)
+        except Exception:
+            self._logger.exception(f"Error shutting down {description}.")
+        return False
+
+    async def _stop_session_processing(self, *args) -> bool:
         async with self._active_session_lock:
-            self._process_unread_chats_task.cancel()
-            try:
-                async with asyncio.timeout(120):
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await self._process_unread_chats_task
-            except Exception:
-                self._logger.exception("Error waiting for unread chats task.")
-            try:
-                async with asyncio.timeout(20):
-                    await self._sessions[-1].__aexit__(*args)
-            except Exception:
-                self._logger.exception("Error shutting down session.")
-        try:
-            async with asyncio.timeout(5):
-                await self._channel_router.__aexit__(*args)
-        except Exception:
-            self._logger.exception("Error closing channel router.")
-        try:
-            async with asyncio.timeout(10):
-                await self._sessions_store.__aexit__(*args)
-        except Exception:
-            self._logger.exception("Error shutting down message store.")
-        try:
-            async with asyncio.timeout(10):
-                await self._mcp_client.__aexit__(*args)
-        except Exception:
-            self._logger.exception("Error shutting down MCP client.")
+            if self._process_unread_chats_task is not None:
+                self._process_unread_chats_task.cancel()
+                try:
+                    async with asyncio.timeout(120):
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await self._process_unread_chats_task
+                except Exception:
+                    self._logger.exception(
+                        "Error waiting for unread chats task."
+                    )
+            # Resolve the active session at exit, not registration: compaction
+            # closes the old session and replaces it while the agent is running.
+            await self._exit_dependency(
+                self._sessions[-1], 20, "session", *args
+            )
         return False
 
     async def _load_sessions(self):
@@ -211,6 +231,7 @@ class Agent(file.InfoProvider):
                 self._sessions.append(self._make_session(i))
                 await self._sessions[-1].load()
             await self._sessions[-1].__aenter__()
+            self._exit_stack.push_async_exit(self._stop_session_processing)
             async with await self._sessions[-1].transaction() as tx:
                 if active_session_seq == 0 and not tx.num_messages:
                     self._logger.info(

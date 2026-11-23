@@ -84,6 +84,17 @@ later component has trouble shutting down. Each repository agent similarly
 owns the lifecycle of its store, tools, channels, active session, and
 unread-message task.
 
+Agent startup registers each successfully entered dependency on an
+`AsyncExitStack`. Startup exceptions (including cancellation) unwind those
+entries, and normal shutdown uses the same stack in reverse startup order:
+stop unread processing and the active session, then the channel router, MCP
+client and sessions store. Session cleanup resolves the current active session
+at exit so compaction does not leave the replacement session open. Cleanup
+failures are logged without skipping the remaining dependencies; the existing
+per-dependency timeout budgets remain in place. As with standard async context
+managers, a dependency whose own entry fails is responsible for unwinding any
+resources acquired within that entry.
+
 ### Agent construction boundary
 
 `Agent` requires a `tool_client_factory(agent, extra_env_getter)` callable rather
@@ -103,7 +114,8 @@ so channel additions/removals are reflected without reconstructing the client.
 stores and sessions. The normal `tool.Client` still owns server composition,
 filtering/options, required configuration files and MCP startup/shutdown. The
 factory is only a construction seam; it does not change onboarding, persistence
-formats, transaction coordination or lifecycle order.
+formats or transaction coordination. Agent lifecycle unwinding is described
+above.
 
 ## Agent aggregate and persistence
 
