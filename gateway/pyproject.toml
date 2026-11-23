@@ -9,7 +9,7 @@ authors = [{ name = "Marc Lehmann", email = "marc@marclehmann.name" }]
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.14.7"
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Environment :: Console",
@@ -18,7 +18,7 @@ classifiers = [
 dependencies = [
     "fastmcp>=3.2.4, <4",
     "fastapi>=0.136.1",
-    "matrix-nio[e2e]>=0.25.2",
+    "matrix-nio[e2e]>=0.26.0",
     "openrouter==1.1.57",
     "pydantic>=2.12.5, <3",
     "ruamel.yaml>=0.19.1",
