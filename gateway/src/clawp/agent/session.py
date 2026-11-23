@@ -303,12 +303,14 @@ class Session:
         return await self._transaction(SystemChannelSessionTransaction)
 
     async def _transaction[T: SessionTransaction](self, tx_type: type[T]) -> T:
-        if self._active_transaction:
-            if not self._active_transaction.is_complete():
-                self._logger.debug(
-                    "Waiting for ongoing transaction to complete before "
-                    "starting the next one."
-                )
+        while (
+            self._active_transaction
+            and not self._active_transaction.is_complete()
+        ):
+            self._logger.debug(
+                "Waiting for ongoing transaction to complete before "
+                "starting the next one."
+            )
             await self._active_transaction.wait()
         self._active_transaction = tx_type(self)
         return self._active_transaction
