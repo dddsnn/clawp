@@ -22,6 +22,7 @@ import functools as ft
 import itertools as it
 import logging
 import pathlib
+import sys
 import typing as t
 
 import whenever as we
@@ -35,6 +36,11 @@ from . import session as sess
 
 if t.TYPE_CHECKING:
     from .. import provider as prov
+
+
+type ToolClientFactory = cl_abc.Callable[
+    [Agent, cl_abc.Callable[[], cl_abc.Awaitable[dict[str, str]]]], tool.Client
+]
 
 
 class Agent(file.InfoProvider):
@@ -54,6 +60,11 @@ class Agent(file.InfoProvider):
     An agent is an asynchronous context manager that manages its SessionsStore
     to persist messages in its session, manages its MCP client, and ensures
     sessions are properly opened and closed.
+
+    tool_client_factory constructs the owned tool client from this agent and
+    an async getter for channel-provided shell environment variables. The
+    factory runs during construction, before channels or sessions are ready;
+    it must defer use of the environment getter until the client is running.
     """
 
     MAX_REQUEST_COMPACTION_SUMMARY_ATTEMPTS = 5
@@ -69,6 +80,7 @@ class Agent(file.InfoProvider):
         memory_store: store.MemoryStore,
         channels: list[chan.Channel],
         provider: prov.Provider,
+        tool_client_factory: ToolClientFactory,
     ) -> None:
         self._logger = logging.getLogger(type(self).__name__)
         if not workspace_dir.is_dir():
@@ -78,10 +90,8 @@ class Agent(file.InfoProvider):
         self._workspace_dir = workspace_dir
         self._sessions_store = sessions_store
         self.memory_store = memory_store
-        self._mcp_client = tool.Client(
-            config=config,
-            agent=self,
-            extra_env_getter=self._collect_channel_extra_env,
+        self._mcp_client = tool_client_factory(
+            self, self._collect_channel_extra_env
         )
         self._channel_router = chan.ChannelRouter(self, channels)
         self._session_factory = ft.partial(
@@ -92,6 +102,7 @@ class Agent(file.InfoProvider):
             provider=provider,
             mcp_client=self._mcp_client,
         )
+        self._exit_stack = contextlib.AsyncExitStack()
         self._process_unread_chats_task = None
         self._sessions: list[sess.Session] = []
         self._active_session_lock = asyncio.Lock()
@@ -153,45 +164,63 @@ class Agent(file.InfoProvider):
         return f"<Agent {self.information.name} ({self.information.id})>"
 
     async def __aenter__(self) -> t.Self:
-        await self._sessions_store.__aenter__()
-        await self._mcp_client.__aenter__()
-        await self._channel_router.__aenter__()
-        await self._load_sessions()
-        self._process_unread_chats_task = asyncio.create_task(
-            self._process_unread_chats()
-        )
+        await self._exit_stack.__aenter__()
+        try:
+            await self._enter_dependency(
+                self._sessions_store, 10, "message store"
+            )
+            await self._enter_dependency(self._mcp_client, 10, "MCP client")
+            await self._enter_dependency(
+                self._channel_router, 5, "channel router"
+            )
+            await self._load_sessions()
+            self._process_unread_chats_task = asyncio.create_task(
+                self._process_unread_chats()
+            )
+        except BaseException:
+            await self._exit_stack.__aexit__(*sys.exc_info())
+            raise
         return self
 
     async def __aexit__(self, *args) -> bool:
-        assert self._process_unread_chats_task is not None
+        await self._exit_stack.__aexit__(*args)
+        return False
+
+    async def _enter_dependency(
+        self, dependency, timeout, description
+    ) -> None:
+        await dependency.__aenter__()
+        self._exit_stack.push_async_exit(
+            ft.partial(self._exit_dependency, dependency, timeout, description)
+        )
+
+    async def _exit_dependency(
+        self, dependency, timeout, description, *args
+    ) -> bool:
+        try:
+            async with asyncio.timeout(timeout):
+                await dependency.__aexit__(*args)
+        except Exception:
+            self._logger.exception(f"Error shutting down {description}.")
+        return False
+
+    async def _stop_session_processing(self, *args) -> bool:
         async with self._active_session_lock:
-            self._process_unread_chats_task.cancel()
-            try:
-                async with asyncio.timeout(120):
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await self._process_unread_chats_task
-            except Exception:
-                self._logger.exception("Error waiting for unread chats task.")
-            try:
-                async with asyncio.timeout(20):
-                    await self._sessions[-1].__aexit__(*args)
-            except Exception:
-                self._logger.exception("Error shutting down session.")
-        try:
-            async with asyncio.timeout(5):
-                await self._channel_router.__aexit__(*args)
-        except Exception:
-            self._logger.exception("Error closing channel router.")
-        try:
-            async with asyncio.timeout(10):
-                await self._sessions_store.__aexit__(*args)
-        except Exception:
-            self._logger.exception("Error shutting down message store.")
-        try:
-            async with asyncio.timeout(10):
-                await self._mcp_client.__aexit__(*args)
-        except Exception:
-            self._logger.exception("Error shutting down MCP client.")
+            if self._process_unread_chats_task is not None:
+                self._process_unread_chats_task.cancel()
+                try:
+                    async with asyncio.timeout(120):
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await self._process_unread_chats_task
+                except Exception:
+                    self._logger.exception(
+                        "Error waiting for unread chats task."
+                    )
+            # Resolve the active session at exit, not registration: compaction
+            # closes the old session and replaces it while the agent is running.
+            await self._exit_dependency(
+                self._sessions[-1], 20, "session", *args
+            )
         return False
 
     async def _load_sessions(self):
@@ -202,6 +231,7 @@ class Agent(file.InfoProvider):
                 self._sessions.append(self._make_session(i))
                 await self._sessions[-1].load()
             await self._sessions[-1].__aenter__()
+            self._exit_stack.push_async_exit(self._stop_session_processing)
             async with await self._sessions[-1].transaction() as tx:
                 if active_session_seq == 0 and not tx.num_messages:
                     self._logger.info(

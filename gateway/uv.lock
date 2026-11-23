@@ -1,6 +1,6 @@
 version = 1
-revision = 3
-requires-python = ">=3.14"
+revision = 5
+requires-python = ">=3.14.7"
 
 [[package]]
 name = "aiofile"
@@ -386,7 +386,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.136.1" },
     { name = "fastmcp", specifier = ">=3.2.4,<4" },
     { name = "httpx", specifier = ">=0.28.1" },
-    { name = "matrix-nio", extras = ["e2e"], specifier = ">=0.25.2" },
+    { name = "matrix-nio", extras = ["e2e"], specifier = ">=0.26.0" },
     { name = "openrouter", specifier = "==1.1.57" },
     { name = "pydantic", specifier = ">=2.12.5,<3" },
     { name = "pygithub", specifier = ">=2.9.1" },
@@ -950,7 +950,7 @@ wheels = [
 
 [[package]]
 name = "matrix-nio"
-version = "0.25.2"
+version = "0.26.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
@@ -962,9 +962,9 @@ dependencies = [
     { name = "pycryptodome" },
     { name = "unpaddedbase64" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/33/50/c20129fd6f0e1aad3510feefd3229427fc8163a111f3911ed834e414116b/matrix_nio-0.25.2.tar.gz", hash = "sha256:8ef8180c374e12368e5c83a692abfb3bab8d71efcd17c5560b5c40c9b6f2f600", size = 155480, upload-time = "2024-10-04T07:51:41.62Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a5/74/46fe787ef96993903bfa40f806f28f0f16eb4b482c69cb70a1ff8b774223/matrix_nio-0.26.0.tar.gz", hash = "sha256:6aff7aa1d9e6e5351df8f979f4b647a3b347f635e306b26e2682fd3b59d8e6a8", size = 157175, upload-time = "2026-07-23T10:10:53.855Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7b/0f/8b958d46e23ed4f69d2cffd63b46bb097a1155524e2e7f5c4279c8691c4a/matrix_nio-0.25.2-py3-none-any.whl", hash = "sha256:9c2880004b0e475db874456c0f79b7dd2b6285073a7663bcaca29e0754a67495", size = 181982, upload-time = "2024-10-04T07:51:39.451Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/e9/fbb39da3f2ed164a6a92e09b2f86a177a3b24daa3a5d7b817ba3c6f1a8f6/matrix_nio-0.26.0-py3-none-any.whl", hash = "sha256:1803d7ba6dbc54a101a02695a5a767a1fb53632e46aced9d116990f4a98eadf3", size = 183482, upload-time = "2026-07-23T10:10:52.365Z" },
 ]
 
 [package.optional-dependencies]
@@ -972,7 +972,7 @@ e2e = [
     { name = "atomicwrites" },
     { name = "cachetools" },
     { name = "peewee" },
-    { name = "python-olm" },
+    { name = "vodozemac" },
 ]
 
 [[package]]
@@ -1496,15 +1496,6 @@ wheels = [
 ]
 
 [[package]]
-name = "python-olm"
-version = "3.2.16"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "cffi" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/b8/eb/23ca73cbdc8c7466a774e515dfd917d9fbe747c1257059246fdc63093f04/python-olm-3.2.16.tar.gz", hash = "sha256:a1c47fce2505b7a16841e17694cbed4ed484519646ede96ee9e89545a49643c9", size = 2705522, upload-time = "2023-11-28T19:26:40.578Z" }
-
-[[package]]
 name = "python-socks"
 version = "2.8.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1832,6 +1823,42 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/c1/37/945b4ca0ac27e3dc4952642d4c900edd030b3da6c9634875af6e13ae80e5/uvloop-0.22.1-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b91328c72635f6f9e0282e4a57da7470c7350ab1c9f48546c0f2866205349d21", size = 4467065, upload-time = "2025-10-16T22:16:58.206Z" },
     { url = "https://files.pythonhosted.org/packages/97/cc/48d232f33d60e2e2e0b42f4e73455b146b76ebe216487e862700457fbf3c/uvloop-0.22.1-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:daf620c2995d193449393d6c62131b3fbd40a63bf7b307a1527856ace637fe88", size = 4328384, upload-time = "2025-10-16T22:16:59.36Z" },
     { url = "https://files.pythonhosted.org/packages/e4/16/c1fd27e9549f3c4baf1dc9c20c456cd2f822dbf8de9f463824b0c0357e06/uvloop-0.22.1-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:6cde23eeda1a25c75b2e07d39970f3374105d5eafbaab2a4482be82f272d5a5e", size = 4296730, upload-time = "2025-10-16T22:17:00.744Z" },
+]
+
+[[package]]
+name = "vodozemac"
+version = "0.10.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f9/0a/ced0576c7e2bbc03f056c9791ae5edfbd0ac6daa66033368f947e89885ed/vodozemac-0.10.0.tar.gz", hash = "sha256:9602edb87ab7d16e7b4aad5a087473d8fb6b3ee99043f9aaf0f54bb78970dde9", size = 39832, upload-time = "2026-07-23T09:50:08.877Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f8/17/087279477862f850d23c60c9e229ce7c254706b669197eaf089d640e5291/vodozemac-0.10.0-cp314-cp314-macosx_10_12_x86_64.whl", hash = "sha256:492d952bb711af7926ddf5cba6c95f78bfc6919b4a141d54475f02b7057a6160", size = 696061, upload-time = "2026-07-23T09:49:24.606Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/6b/a912534acdf6ed04958510b0ba36922337ce00432d949b388888f57cbd91/vodozemac-0.10.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:2cc43c381608b1077e00f5a78b406935f15a7a61e699dcb49a67e5e4615ce434", size = 660719, upload-time = "2026-07-23T09:49:25.897Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/c8/a9cb9ed9c620d7468afcddf57cf053c4be0202f61a96074beb5541cef36e/vodozemac-0.10.0-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:558afdb4326b812d41f60327ffe439177a39ebe57d33d8f07cd7e5b9066fce5f", size = 736788, upload-time = "2026-07-23T09:49:27.018Z" },
+    { url = "https://files.pythonhosted.org/packages/38/eb/0e4e14a0f2a1ff173eb982bd9f21cea0a0df732db289a0c6232ee46f91f4/vodozemac-0.10.0-cp314-cp314-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:18f636201e3deff5c278607e367952443acec42ded761d010865dfa2dadd99d4", size = 752844, upload-time = "2026-07-23T09:49:28.166Z" },
+    { url = "https://files.pythonhosted.org/packages/48/d2/38180a7919802c79b339a8d362160b1575d3abf785c1e539c126263ff6c1/vodozemac-0.10.0-cp314-cp314-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:f66cf53ca53fb1b61749c3d67315081b63caf8dfb9fc17c961da2d2a08f1d0c0", size = 912228, upload-time = "2026-07-23T09:49:29.291Z" },
+    { url = "https://files.pythonhosted.org/packages/22/3e/294241f5b3a237a61b4a656d4e583d08b1011a4954d23113c13c265e779d/vodozemac-0.10.0-cp314-cp314-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:56a24e96709e5c9f20e22a5d5c3ec315169d04bac3ae6f68508dc7c01b045209", size = 749193, upload-time = "2026-07-23T09:49:30.556Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/43/c42e3e034824b513e7abdd998d9d231fb3ad12d3fe36374d6937db39fa95/vodozemac-0.10.0-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:6239beee1d363663a836b7bae257400bf36963471c81e28eff6d1304c4ef2abc", size = 751622, upload-time = "2026-07-23T09:49:31.867Z" },
+    { url = "https://files.pythonhosted.org/packages/70/70/10eb0e591577fd56cc195868123866889e56f4eb516b071a2c82df0d3991/vodozemac-0.10.0-cp314-cp314-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:d01f5a2855fb97a476ef88eb880f7f08b45b2942a2ecebca9bf61e5faf57425f", size = 828123, upload-time = "2026-07-23T09:49:32.998Z" },
+    { url = "https://files.pythonhosted.org/packages/77/06/a6eac29917b263f850549c0c7ceaf2603c8eb930225ca7215fecd7c28f6c/vodozemac-0.10.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:7fda4af771e365e3aa9eeff9e98f06b9b0b48c56c00729a36786bfa81e00a7fb", size = 912442, upload-time = "2026-07-23T09:49:34.067Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/a3/0520bba3a3968664a32ca6e5e543d09862a0ace0e83fc50307b31d756a1d/vodozemac-0.10.0-cp314-cp314-musllinux_1_2_armv7l.whl", hash = "sha256:82b9c4a03b7b639fe38a425a15a3a70b2e0d61e54d10bf6859f4fe187faef4e1", size = 1027159, upload-time = "2026-07-23T09:49:35.271Z" },
+    { url = "https://files.pythonhosted.org/packages/72/71/dd84480cab875dfed2a53ede9fd31774c2260a49fd5bc537c1d95ec6957f/vodozemac-0.10.0-cp314-cp314-musllinux_1_2_i686.whl", hash = "sha256:1d99008cfa753ebcef850ad25e3d3f85678fc4575484a9b369cc16e5d10739b5", size = 1012866, upload-time = "2026-07-23T09:49:36.385Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/7e/e27a1bfec57258817244d5e3a73dbb0c6eddc391e7587026df54aae08de0/vodozemac-0.10.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:54a683aefdab2f59695f5fe9a19f22dbd8c7c0c7c3413d0be9b0a91e4a591954", size = 971071, upload-time = "2026-07-23T09:49:37.436Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/4e/ebbbc067c9d992de568912f48f6fa43a7980d7cdc2c3512c2b53bd7ca680/vodozemac-0.10.0-cp314-cp314-win_amd64.whl", hash = "sha256:a49366de81e64b3016330db0b8649909f4671f3165fb1563477b3744fef2e411", size = 569775, upload-time = "2026-07-23T09:49:38.524Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/bd/079dcb5441d2aa6dd03e4c25e7463e50b484bf047a45bce9aba4cefb7909/vodozemac-0.10.0-cp314-cp314-win_arm64.whl", hash = "sha256:49ab0a0f7739ff60eb32ad979fd22d3ecaa5af488097071acc835536e11dbaa5", size = 526259, upload-time = "2026-07-23T09:49:39.751Z" },
+    { url = "https://files.pythonhosted.org/packages/98/42/2c3168364d69319a57b9a3c3b5141e7bd6a771b3d3417e0c851be7574f7e/vodozemac-0.10.0-cp314-cp314t-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:ff83d99e7148f5bb960657d9d22a4c73324255aa492f80f27ae533003367438a", size = 736515, upload-time = "2026-07-23T09:49:40.816Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/8b/b4ae832d55ae3bc3b98f69626da8e451f20ccc1075f53a5cdc48378c91a9/vodozemac-0.10.0-cp314-cp314t-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:a2035cf7149d0ddcc8095a91a84b1cfbc29ec0ef622e2b3fcd24a76aadfebe26", size = 752518, upload-time = "2026-07-23T09:49:41.853Z" },
+    { url = "https://files.pythonhosted.org/packages/93/53/49d2d437ae073d82ae9e999e2d4eb69edaada12ef64f3166551ab66d1ad9/vodozemac-0.10.0-cp314-cp314t-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:be05331e60087011f611c7e311d3bccb55cce7904d82e533859175a334c5deab", size = 912870, upload-time = "2026-07-23T09:49:42.845Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/82/49be30801cbf9738ca5dbda464093e0231f4f527e073e9f047e620a8c92a/vodozemac-0.10.0-cp314-cp314t-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:571ddbc47531faa9fa0efca3a7cb5722e885c5ad3b2b1c085d4dd63f63c9190e", size = 748709, upload-time = "2026-07-23T09:49:44.233Z" },
+    { url = "https://files.pythonhosted.org/packages/33/a7/cf3b0bc4554de0cf7c2d95438247424647f8868522c9dcaf86939f354adb/vodozemac-0.10.0-cp314-cp314t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:13176020e9f7ffbeaa4b255cec07a8a9cb4de0f045fcc24e38cd77fc4552209d", size = 751979, upload-time = "2026-07-23T09:49:45.341Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/4e/48b8f3aabc379c632221ca9244edefcc648998c02ad7f2c865023d576c8f/vodozemac-0.10.0-cp314-cp314t-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:a6f4e5222a6f2ff2f3c6434d15c275c9f57d1e0894694b8c42b113d54d55c57e", size = 826900, upload-time = "2026-07-23T09:49:46.463Z" },
+    { url = "https://files.pythonhosted.org/packages/07/f2/310178cfdb97a2b105401911a67652f62ab2b098ba4afb56350457ba8948/vodozemac-0.10.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:a1fd5d14ff89b16db0b61c5d8ba667cc8fcc6a43543a79f0479eb2d594b3e792", size = 911995, upload-time = "2026-07-23T09:49:47.543Z" },
+    { url = "https://files.pythonhosted.org/packages/19/24/1d5014bdfa0b6fe663594e901edb6bc805499cbe87f02f2747ca160e446c/vodozemac-0.10.0-cp314-cp314t-musllinux_1_2_armv7l.whl", hash = "sha256:545124a591cd74e36f138ff9a2776033f45db4e3931fc0b4f313280501a2392b", size = 1026920, upload-time = "2026-07-23T09:49:48.674Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/5c/5bb9ab4bb120ef4c6cbe3f26c25321cc01b07bb4eb5683b1b1534a0c514d/vodozemac-0.10.0-cp314-cp314t-musllinux_1_2_i686.whl", hash = "sha256:698afceba02c10a2ba246c595843c59938bce3aab8c2e85e1d67bbcad41865f0", size = 1011753, upload-time = "2026-07-23T09:49:49.832Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/58/5dfedcb5012791b84184e47a1f35cd92ac56d16dd3afd4f743fd657e3082/vodozemac-0.10.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:fc0f6486b18ea0fd3603fd4c44de5d158d70a23c24c9a7b831523d32ba9c26bf", size = 969872, upload-time = "2026-07-23T09:49:50.987Z" },
+    { url = "https://files.pythonhosted.org/packages/41/fd/d133bab8d8ae1cb55b4351eba9200095878ab2b72717ae1f8a2bf1a059c5/vodozemac-0.10.0-cp315-cp315-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:ebda9dce356cb3b32e22ca82fbb98f295c607253e94d81c0299230ca18c00064", size = 751913, upload-time = "2026-07-23T09:49:52.329Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/93/def25e2d25df4765862936a0afa121691fdb4d64a118057e10ea83dc0d88/vodozemac-0.10.0-cp315-cp315-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:90507bc9ed1155d59d52a19fca82db9b37704cdd03b2619e72f3cc2e0644f7a9", size = 828573, upload-time = "2026-07-23T09:49:53.48Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/94/ecb89b7256c7d437e0c71cbe46266f34e6899e28137c0a4de34be8a9b5ab/vodozemac-0.10.0-cp315-cp315t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:9f169e69217c774b0460787318b9817ee7157ec99148ba60ae6f90723c6677f0", size = 752528, upload-time = "2026-07-23T09:49:54.564Z" },
+    { url = "https://files.pythonhosted.org/packages/27/e2/c39798345227b256c8d7e0214d55fbce7702f748143cfe3227e57a07e428/vodozemac-0.10.0-cp315-cp315t-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:5623bf0390b6caa5678ada059ea1324ba1c305347240431f6b1adeb035179af8", size = 827702, upload-time = "2026-07-23T09:49:56.021Z" },
 ]
 
 [[package]]

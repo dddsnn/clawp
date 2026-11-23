@@ -17,13 +17,14 @@
 
 import asyncio
 import collections.abc as cl_abc
+import functools as ft
 import logging
 import pathlib
 import typing as t
 import uuid
 
 from .. import channel as chan
-from .. import file, store, util
+from .. import file, store, tool, util
 from .. import model as mdl
 from . import agent as agt
 
@@ -48,12 +49,18 @@ class AgentRepository:
         channel_pool: chan.ChannelPool,
         provider: prov.Provider,
         config: mdl.GatewayConfig,
+        tool_client_factory: agt.ToolClientFactory | None = None,
     ) -> None:
         self._logger = logging.getLogger(type(self).__name__)
         self._base_dir = base_dir
         self._channel_pool = channel_pool
         self._provider = provider
         self._config = config
+        self._tool_client_factory = (
+            tool_client_factory
+            if tool_client_factory is not None
+            else ft.partial(tool.Client, config)
+        )
         self._agents = {}
         self._running = False
 
@@ -171,6 +178,7 @@ class AgentRepository:
             memory_store=memory_store,
             channels=channels,
             provider=self._provider,
+            tool_client_factory=self._tool_client_factory,
         )
 
     def _load_agent_files(
