@@ -606,3 +606,27 @@ class TestSession:
             await tx.request_responses()
         assert cancelled.is_set()
         assert "TimeoutError" in provider.requests[1][-1].content
+
+    async def test_multiple_waiting_transactions_do_not_interleave(self, session):
+        first_acquired = asyncio.Event()
+        finish_first = asyncio.Event()
+        second_acquired = asyncio.Event()
+
+        async def first_waiter():
+            async with await session.transaction():
+                first_acquired.set()
+                await finish_first.wait()
+
+        async def second_waiter():
+            async with await session.transaction():
+                second_acquired.set()
+
+        async with await session.transaction():
+            first = asyncio.create_task(first_waiter(), eager_start=True)
+            second = asyncio.create_task(second_waiter(), eager_start=True)
+        try:
+            await first_acquired.wait()
+            assert not second_acquired.is_set()
+        finally:
+            finish_first.set()
+            await asyncio.gather(first, second)
