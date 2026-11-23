@@ -159,3 +159,8 @@ class TestInbox:
             assert [
                 m.content for m in provider.requests[1] if m.role == "user"
             ] == ["first", "second"]
+
+    async def test_router_can_stop_before_reader_tasks_first_run(self, router):
+        router, _ = router
+        async with router:
+            pass
