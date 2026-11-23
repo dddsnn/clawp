@@ -607,7 +607,9 @@ class TestSession:
         assert cancelled.is_set()
         assert "TimeoutError" in provider.requests[1][-1].content
 
-    async def test_multiple_waiting_transactions_do_not_interleave(self, session):
+    async def test_multiple_waiting_transactions_do_not_interleave(
+        self, session
+    ):
         first_acquired = asyncio.Event()
         finish_first = asyncio.Event()
         second_acquired = asyncio.Event()
@@ -630,3 +632,84 @@ class TestSession:
         finally:
             finish_first.set()
             await asyncio.gather(first, second)
+
+    async def test_session_operation_runs_after_correlated_tool_result(
+        self, session, provider, tool_client
+    ):
+        observed = []
+
+        async def operation(tx):
+            observed.extend(entry.message.role for entry in tx.messages())
+            await tx.append_internal_message(msg.SystemMessage, "operation")
+
+        tool_client.call_tool = AsyncMock(
+            return_value=tool.SessionOperationToolResult(
+                raw_result=CallToolResult(
+                    content=[], structured_content=None, meta=None
+                ),
+                content_string="result",
+                operation=operation,
+            )
+        )
+        provider.replies = [[lookup_call()], []]
+        async with await session.transaction() as tx:
+            await tx.request_responses()
+        assert observed == ["agent", "tool"]
+        assert provider.requests[1][-1].content == "operation"
+
+    async def test_cancelling_stream_finalizes_partial_message(
+        self, session, provider, sender
+    ):
+        from clawp.provider import OpenrouterStreamReader
+
+        started = asyncio.Event()
+
+        async def chunks():
+            started.set()
+            await asyncio.Future()
+            yield
+
+        async def stream(parts, *_args):
+            # SDK stream is an async iterable; use the real reader with a
+            # local blocked iterator rather than opening an HTTP response.
+            reader = OpenrouterStreamReader(parts, chunks())  # pyright: ignore[reportArgumentType]
+            return reader.read_message()
+
+        provider.stream_agent_message = stream
+
+        async def request():
+            async with await session.transaction() as tx:
+                await tx.request_responses()
+
+        task = asyncio.create_task(request())
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        message = list(session.messages())[-1].message
+        await message.wait_finalized()
+        assert message.finalized()
+        assert sender.sent == []
+
+    async def test_provider_stream_failure_finalizes_without_sending(
+        self, session, provider, sender
+    ):
+        from clawp.provider import OpenrouterStreamReader
+
+        async def chunks():
+            raise OSError("stream failed")
+            yield  # pyright: ignore[reportUnreachable]
+
+        async def stream(parts, *_args):
+            reader = OpenrouterStreamReader(parts, chunks())  # pyright: ignore[reportArgumentType]
+            return reader.read_message()
+
+        provider.stream_agent_message = stream
+        with pytest.raises(ExceptionGroup) as error:
+            async with await session.transaction() as tx:
+                await tx.request_responses()
+        assert error.value.subgroup(OSError) is not None
+        message = list(session.messages())[-1].message
+        await message.wait_finalized()
+        assert message.finalized()
+        assert sender.sent == []

@@ -299,3 +299,36 @@ class TestWebSocket:
         ) as ws:
             ws.send_json({"type": "invalid"})
             assert ws.receive()["code"] == 1011
+
+    def test_request_response_input_is_forwarded(self, client, agent):
+        async def messages():
+            await asyncio.Future()
+            yield
+
+        agent.subscribe.side_effect = messages
+        agent.request_response = AsyncMock()
+        with client.websocket_connect(
+            f"/api/v1/agents/{agent.information.id}/stream/any"
+        ) as ws:
+            ws.send_json({"type": "request_response"})
+            # A subsequent invalid message is an explicit processing barrier.
+            ws.send_json({"type": "invalid"})
+            assert ws.receive()["code"] == 1011
+        agent.request_response.assert_awaited_once()
+
+    def test_user_content_input_is_forwarded_to_channel(self, client, agent):
+        async def messages():
+            await asyncio.Future()
+            yield
+
+        agent.subscribe.side_effect = messages
+        web = Mock(spec_set=chan.WebUiChannel)
+        web.add_incoming_user_message = AsyncMock()
+        agent.web_ui_channel = web
+        with client.websocket_connect(
+            f"/api/v1/agents/{agent.information.id}/stream/any"
+        ) as ws:
+            ws.send_json({"type": "message_content", "content": "hello"})
+            ws.send_json({"type": "invalid"})
+            assert ws.receive()["code"] == 1011
+        assert web.add_incoming_user_message.await_args.args[1] == "hello"

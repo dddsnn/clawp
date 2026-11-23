@@ -16,7 +16,7 @@
 # along with clawp. If not, see <https://www.gnu.org/licenses/>.
 
 import asyncio
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -217,3 +217,59 @@ class TestRepository:
         (base / "not-a-directory").write_text("ignored")
         async with make_repository() as repo:
             assert list(repo.iter_agents()) == []
+
+
+class TestChannelAssignment:
+    @pytest.fixture
+    async def channel(self):
+        channel = Mock(spec_set=chan.MatrixChannel)
+        channel.id = "account"
+        channel.type = "matrix"
+        channel.required_tools = frozenset()
+        channel.info_message_specs = frozenset()
+        channel.start = AsyncMock()
+        channel.stop = AsyncMock()
+        channel.get_extra_shell_env = AsyncMock(
+            return_value={"EXTERNAL": "value"}
+        )
+        channel.status = asyncio.get_running_loop().create_future()
+        channel.status.set_result(
+            mdl.MatrixChannelStatus(available=True, username="account")
+        )
+
+        async def incoming():
+            await asyncio.Future()
+            yield
+
+        channel.incoming_messages.side_effect = incoming
+        return channel
+
+    async def test_assignment_records_claim_and_starts_channel(
+        self, make_agent, channel
+    ):
+        async with make_agent() as agent:
+            await agent.add_channel(channel)
+            assert agent.channels["matrix"] is channel
+            assert agent.state.claimed_channels == {"matrix": "account"}
+            channel.start.assert_awaited_once_with(agent)
+
+    async def test_removal_clears_claim_and_stops_channel(
+        self, make_agent, channel
+    ):
+        async with make_agent() as agent:
+            await agent.add_channel(channel)
+            await agent.remove_channel("matrix")
+            assert "matrix" not in agent.channels
+            assert agent.state.claimed_channels == {}
+            channel.stop.assert_awaited_once()
+
+    async def test_required_tools_are_checked_before_assignment(
+        self, make_agent, channel
+    ):
+        from clawp.agent import MissingToolError
+
+        channel.required_tools = frozenset(["unavailable"])
+        async with make_agent() as agent:
+            with pytest.raises(MissingToolError):
+                await agent.add_channel(channel)
+            channel.start.assert_not_awaited()

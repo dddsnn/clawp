@@ -19,6 +19,7 @@ import pydantic
 import pytest
 import whenever as we
 
+from clawp import config as config_module
 from clawp import model as mdl
 from clawp import state
 from clawp.model.config import FileSecretValue
@@ -103,3 +104,37 @@ class TestGatewayState:
         with pytest.raises(ValueError, match="not a file"):
             async with state.GatewayStateManager(tmp_path):
                 pass
+
+
+class TestConfigLoading:
+    def test_yaml_config_is_validated_and_paths_are_derived(
+        self, tmp_path, monkeypatch
+    ):
+        import pathlib
+
+        import ruamel.yaml
+
+        monkeypatch.setenv("CLAWP_OPENROUTER_API_KEY", "unused")
+        monkeypatch.setenv("CLAWP_MATRIX_PASSWORD", "unused")
+        key = tmp_path / "key.pem"
+        key.write_text("unused")
+        yaml = ruamel.yaml.YAML()
+        example = pathlib.Path(__file__).parents[2] / "config.yaml.example"
+        data = yaml.load(example)
+        data["gateway"]["files_base_dir"] = str(tmp_path)
+        data["gateway"]["channels"]["github"]["accounts"][0]["private_key"][
+            "path"
+        ] = str(key)
+        path = tmp_path / "config.yaml"
+        yaml.dump(data, path)
+        config = config_module.load_config(path)
+        assert config.gateway.agents_base_dir == tmp_path / "agents"
+        assert (
+            config.gateway.channels.matrix.store_dir == tmp_path / "matrix_nio"
+        )
+
+    def test_unsupported_config_version_is_rejected(self, tmp_path):
+        path = tmp_path / "config.yaml"
+        path.write_text("config_version: 999")
+        with pytest.raises(pydantic.ValidationError):
+            config_module.load_config(path)

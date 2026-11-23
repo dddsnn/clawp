@@ -44,10 +44,14 @@ class TestMessageRoundTrip:
                 "tool": mdl.ToolMessage,
             }[role]
             kwargs = {"tool_call_id": "call-1"} if role == "tool" else {}
-            model = cls(
-                metadata=mdl.InternalMessageMetadata(time=metadata.time),
-                content="hello",
-                **kwargs,
+            model = cls.model_validate(
+                {
+                    "metadata": mdl.InternalMessageMetadata(
+                        time=metadata.time
+                    ),
+                    "content": "hello",
+                    **kwargs,
+                }
             )
         message = msg.Message.from_model(model)
         assert message.finalized()
