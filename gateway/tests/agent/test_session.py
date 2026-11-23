@@ -713,3 +713,22 @@ class TestSession:
         await message.wait_finalized()
         assert message.finalized()
         assert sender.sent == []
+
+    async def test_multiple_tool_calls_preserve_call_order_in_continuation(
+        self, session, provider
+    ):
+        calls = [
+            msg.ToolCall(
+                id=id,
+                function=msg.ToolCallFunction(name="lookup", arguments="{}"),
+            )
+            for id in ["first", "second"]
+        ]
+        provider.replies = [[msg.AgentMessageToolPart(calls)], []]
+        async with await session.transaction() as tx:
+            await tx.request_responses()
+        assert [
+            m.tool_call_id
+            for m in provider.requests[1]
+            if isinstance(m, mdl.ToolMessage)
+        ] == ["first", "second"]
