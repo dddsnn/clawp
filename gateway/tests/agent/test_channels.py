@@ -1,0 +1,161 @@
+# Copyright 2026 Marc Lehmann
+
+# This file is part of clawp.
+#
+# clawp is free software: you can redistribute it and/or modify it under the
+# terms of the GNU Affero General Public License as published by the Free
+# Software Foundation, either version 3 of the License, or (at your option) any
+# later version.
+#
+# clawp is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
+# details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with clawp. If not, see <https://www.gnu.org/licenses/>.
+
+import asyncio
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+import whenever as we
+
+from clawp import channel as chan
+from clawp import message as msg
+from clawp import model as mdl
+from clawp.agent import Agent, AgentRepository
+
+
+@pytest.fixture
+def router(tmp_path):
+    state = mdl.WebUiChannelState()
+    web = chan.WebUiChannel(tmp_path / "web", state)
+    system = chan.SystemChannel()
+    peer = chan.AgentChannel(
+        Mock(spec_set=AgentRepository),
+        tmp_path / "peer",
+        mdl.AgentChannelState(),
+    )
+    return chan.ChannelRouter(Mock(spec_set=Agent), [system, web, peer]), web
+
+
+class TestRouter:
+    async def test_routes_incoming_chat_notifications(self, router):
+        router, web = router
+        async with router:
+            stream = router.unread_message_chats()
+            next_chat = asyncio.create_task(anext(stream), eager_start=True)
+            # Subscribe the channel reader before producing its message.
+            await web.add_incoming_user_message(we.Instant.now(), "hello")
+            async with asyncio.timeout(5):
+                assert await next_chat == mdl.WebUiChatDescriptor(chat_id="")
+            await stream.aclose()
+
+    async def test_unread_messages_are_marked_read(self, router):
+        router, web = router
+        async with router:
+            await web.add_incoming_user_message(we.Instant.now(), "hello")
+            chat = mdl.WebUiChatDescriptor(chat_id="")
+            messages = await router.get_unread_messages(chat)
+            assert [m.message.content for m in messages] == ["hello"]
+            assert await router.get_unread_messages(chat) == []
+
+    async def test_unknown_channel_metadata_is_rejected(self, router):
+        router, _ = router
+        with pytest.raises(chan.NoSuchChannelError):
+            router.make_outgoing_start_metadata(
+                mdl.MatrixChatDescriptor(chat_id="room", room_name="Room")
+            )
+
+    async def test_sending_failure_is_wrapped(self, router, monkeypatch):
+        router, web = router
+        monkeypatch.setattr(
+            web, "send", AsyncMock(side_effect=ValueError("delivery failed"))
+        )
+        message = msg.AgentMessage.from_model(
+            mdl.AgentMessage(
+                metadata=mdl.WebUiChatMessageMetadata(
+                    chat=mdl.WebUiChatDescriptor(chat_id=""),
+                    time=we.Instant.now(),
+                ),
+                content="hello",
+                reasoning="",
+                tool_calls=[],
+                errors=[],
+            )
+        )
+        async with router:
+            with pytest.raises(chan.SendError, match="delivery failed"):
+                await router.send(message)
+        await message.wait_finalized()
+
+    async def test_duplicate_channel_type_is_rejected(self):
+        with pytest.raises(ValueError, match="specified twice"):
+            chan.ChannelRouter(
+                Mock(spec_set=Agent),
+                [chan.SystemChannel(), chan.SystemChannel()],
+            )
+
+
+class TestInbox:
+    async def test_active_chat_message_is_appended_before_provider_request(
+        self, make_agent, provider
+    ):
+        seen = asyncio.Event()
+        original = provider.stream_agent_message
+
+        async def observe(*args):
+            result = await original(*args)
+            seen.set()
+            return result
+
+        async with make_agent() as agent:
+            provider.replies = [[]]
+            provider.stream_agent_message = observe
+            await agent.web_ui_channel.add_incoming_user_message(
+                we.Instant.now(), "hello"
+            )
+            async with asyncio.timeout(5):
+                await seen.wait()
+            assert provider.requests[0][-1].role == "user"
+            assert provider.requests[0][-1].content == "hello"
+
+    async def test_messages_arriving_while_busy_are_batched(
+        self, make_agent, provider
+    ):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        batched = asyncio.Event()
+        original = provider.stream_agent_message
+        count = 0
+
+        async def observe(*args):
+            nonlocal count
+            count += 1
+            if count == 1:
+                started.set()
+                await release.wait()
+            result = await original(*args)
+            if count == 2:
+                batched.set()
+            return result
+
+        async with make_agent() as agent:
+            provider.replies = [[], []]
+            provider.stream_agent_message = observe
+            busy = asyncio.create_task(agent.request_response())
+            await started.wait()
+            await agent.web_ui_channel.add_incoming_user_message(
+                we.Instant.now(), "first"
+            )
+            await agent.web_ui_channel.add_incoming_user_message(
+                we.Instant.now(), "second"
+            )
+            release.set()
+            await busy
+            async with asyncio.timeout(5):
+                await batched.wait()
+            assert [
+                m.content for m in provider.requests[1] if m.role == "user"
+            ] == ["first", "second"]
