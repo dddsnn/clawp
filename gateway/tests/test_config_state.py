@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with clawp. If not, see <https://www.gnu.org/licenses/>.
 
-import pathlib
+import textwrap
 
 import pydantic
 import pytest
@@ -26,6 +26,64 @@ from clawp import config as config_module
 from clawp import model as mdl
 from clawp import state
 from clawp.model.config import FileSecretValue
+
+
+@pytest.fixture
+def example_config_path(tmp_path):
+    # ruff: disable[E501]
+    path = tmp_path / "config.yaml.example"
+    path.write_text(
+        textwrap.dedent(
+            """
+            config_version: 0
+            gateway:
+              files_base_dir: "/tmp/clawp"
+              umask: 0o0007
+              openrouter:
+                api_key:
+                  type: "environment"
+                  variable_name: "CLAWP_OPENROUTER_API_KEY"
+                model:
+                  name: "stepfun/step-3.5-flash:free"
+                  doom_loop_max_requests: 10
+                  message_send_timeout: "PT30S"
+                  request_timeout: "PT2M"
+              api:
+                host: "0.0.0.0"
+                port: 8000
+                log_level: "info"
+              channels:
+                github:
+                  accounts:
+                    - app_id: 1234
+                      installation_id: 5678
+                      private_key:
+                        type: "file"
+                        path: "path/to/key.pem"
+                      organization: "my-org"
+                      agent_email: "my-agent@some-domain.org"
+                      poll_interval: "PT1M"
+                matrix:
+                  accounts:
+                    - homeserver: "https://matrix.org"
+                      username: "@your-user:matrix.org"
+                      password:
+                        type: "environment"
+                        variable_name: "CLAWP_MATRIX_PASSWORD"
+                      device_id: "clawp"
+              tools:
+                client_timeout: "PT2M"
+                shell:
+                  ssh:
+                    host: "shell-sandbox"
+                    port: 22
+                    username: "root"
+                    key_filename: "/app/clawp_files/shell_sandbox/id_shell_sandbox"
+                  path: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            """
+        )
+    )
+    return path
 
 
 class TestSecrets:
@@ -111,15 +169,14 @@ class TestGatewayState:
 
 class TestConfigLoading:
     def test_yaml_config_is_validated_and_paths_are_derived(
-        self, tmp_path, monkeypatch
+        self, example_config_path, tmp_path, monkeypatch
     ):
         monkeypatch.setenv("CLAWP_OPENROUTER_API_KEY", "unused")
         monkeypatch.setenv("CLAWP_MATRIX_PASSWORD", "unused")
         key = tmp_path / "key.pem"
         key.write_text("unused")
         yaml = ruamel.yaml.YAML()
-        example = pathlib.Path(__file__).parents[2] / "config.yaml.example"
-        data = yaml.load(example)
+        data = yaml.load(example_config_path)
         data["gateway"]["files_base_dir"] = str(tmp_path)
         data["gateway"]["channels"]["github"]["accounts"][0]["private_key"][
             "path"
