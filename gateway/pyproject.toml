@@ -31,10 +31,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = [
-    "basedpyright>=1.39.10",
-    "ruff>=0.16.4",
-]
+dev = ["basedpyright>=1.40.2", "ruff>=0.17.6"]
 test = [
     "async-solipsism>=0.9",
     "pyhamcrest>=2.1.0",
@@ -75,6 +72,7 @@ line-ending = "lf"
 
 [tool.ruff.lint]
 ignore = ["UP032"]
+extend-select = ["E", "PLC0415"]
 
 [tool.basedpyright]
 reportUnannotatedClassAttribute = false

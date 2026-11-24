@@ -32,6 +32,7 @@ from clawp import message as msg
 from clawp import model as mdl
 from clawp.agent import ChatSwitchError
 from clawp.agent.session import Session
+from clawp.provider import OpenrouterStreamReader
 
 from .helper import ScriptedProvider, equivalent_message
 
@@ -660,8 +661,6 @@ class TestSession:
     async def test_cancelling_stream_finalizes_partial_message(
         self, session, provider, sender
     ):
-        from clawp.provider import OpenrouterStreamReader
-
         started = asyncio.Event()
 
         async def chunks():
@@ -694,8 +693,6 @@ class TestSession:
     async def test_provider_stream_failure_finalizes_without_sending(
         self, session, provider, sender
     ):
-        from clawp.provider import OpenrouterStreamReader
-
         async def chunks():
             raise OSError("stream failed")
             yield  # pyright: ignore[reportUnreachable]

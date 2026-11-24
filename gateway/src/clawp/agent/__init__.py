@@ -19,6 +19,6 @@
 # ruff: noqa: F401
 
 from .agent import Agent
-from .error import ChatSwitchError, MissingToolError
+from .error import ChatSwitchError, CompactionError, MissingToolError
 from .repository import AgentRepository
 from .session import MessageInSession, SessionTransaction

@@ -26,6 +26,7 @@ from fastmcp.client.client import CallToolResult
 
 from clawp import model as mdl
 from clawp.tool import base, builtin, shell
+from clawp.tool import client as client_module
 
 
 @pytest.fixture
@@ -238,8 +239,6 @@ class TestBuiltinTools:
 def tool_client(make_agent, config, monkeypatch):
     # Replace composed servers/client at the MCP/process boundary. Exercise
     # the real client filtering, result wrapping and configuration setup.
-    from clawp.tool import client as client_module
-
     system = Mock()
     system.config_file_paths = frozenset()
     system.info_message_specs = frozenset()

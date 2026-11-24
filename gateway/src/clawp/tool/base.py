@@ -118,7 +118,8 @@ class ComplexToolResultMetadataRegistry:
         allowing a process-local client to fetch the complex metadata later.
 
         :param content: ToolResult content passed through to FastMCP.
-        :param structured_content: Structured content passed through to FastMCP.
+        :param structured_content: Structured content passed through to
+            FastMCP.
         :param complex_metadata: Arbitrary non-serializable values to associate
             with this result.
         :returns: A ToolResult containing the generated metadata reference ID.

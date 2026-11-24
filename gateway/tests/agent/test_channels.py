@@ -164,6 +164,7 @@ class TestInbox:
         self, router, monkeypatch
     ):
         router, _ = router
+
         async def incoming():
             await asyncio.Future()
             yield

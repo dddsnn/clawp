@@ -16,14 +16,16 @@
 # along with clawp. If not, see <https://www.gnu.org/licenses/>.
 
 import asyncio
+import uuid
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+import clawp.agent
+import clawp.file
 from clawp import channel as chan
 from clawp import message as msg
 from clawp import model as mdl
-from clawp.agent.error import ChatSwitchError, CompactionError
 
 
 def reply(content):
@@ -66,7 +68,9 @@ class TestCompaction:
     ):
         async with make_agent() as agent:
             provider.replies = [[] for _ in range(5)]
-            with pytest.raises(CompactionError, match="no compaction summary"):
+            with pytest.raises(
+                clawp.agent.CompactionError, match="no compaction summary"
+            ):
                 await agent.compact_session()
             assert len(provider.requests) == 5
             assert {
@@ -81,7 +85,7 @@ class TestCompaction:
 
         async with make_agent() as agent:
             provider.stream_agent_message = fail
-            with pytest.raises(CompactionError):
+            with pytest.raises(clawp.agent.CompactionError):
                 await agent.compact_session()
             assert agent.state.active_chat == mdl.WebUiChatDescriptor(
                 chat_id=""
@@ -161,7 +165,7 @@ class TestChatSwitching:
         agent = make_agent()
         tx = Mock()
         tx.active_chat = agent.state.active_chat
-        with pytest.raises(ChatSwitchError):
+        with pytest.raises(clawp.agent.ChatSwitchError):
             agent.switch_active_chat(mdl.SystemChatDescriptor(chat_id=""), tx)
 
     async def test_switch_updates_transaction_and_persistent_state(
@@ -192,8 +196,6 @@ class TestRepository:
             await make_repository().hatch_agent("Local", "software_engineer")
 
     async def test_unknown_agent_raises_keyerror(self, make_repository):
-        import uuid
-
         async with make_repository() as repo:
             with pytest.raises(KeyError):
                 repo.get_agent(uuid.uuid4())
@@ -201,10 +203,8 @@ class TestRepository:
     async def test_missing_personality_does_not_register_agent(
         self, make_repository
     ):
-        from clawp import file
-
         async with make_repository() as repo:
-            with pytest.raises(file.PersonalityNotFoundError):
+            with pytest.raises(clawp.file.PersonalityNotFoundError):
                 await repo.hatch_agent("Local", "not-a-personality")
             assert list(repo.iter_agents()) == []
 
@@ -266,10 +266,8 @@ class TestChannelAssignment:
     async def test_required_tools_are_checked_before_assignment(
         self, make_agent, channel
     ):
-        from clawp.agent import MissingToolError
-
         channel.required_tools = frozenset(["unavailable"])
         async with make_agent() as agent:
-            with pytest.raises(MissingToolError):
+            with pytest.raises(clawp.agent.MissingToolError):
                 await agent.add_channel(channel)
             channel.start.assert_not_awaited()

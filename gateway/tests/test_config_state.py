@@ -15,8 +15,11 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with clawp. If not, see <https://www.gnu.org/licenses/>.
 
+import pathlib
+
 import pydantic
 import pytest
+import ruamel.yaml
 import whenever as we
 
 from clawp import config as config_module
@@ -110,10 +113,6 @@ class TestConfigLoading:
     def test_yaml_config_is_validated_and_paths_are_derived(
         self, tmp_path, monkeypatch
     ):
-        import pathlib
-
-        import ruamel.yaml
-
         monkeypatch.setenv("CLAWP_OPENROUTER_API_KEY", "unused")
         monkeypatch.setenv("CLAWP_MATRIX_PASSWORD", "unused")
         key = tmp_path / "key.pem"

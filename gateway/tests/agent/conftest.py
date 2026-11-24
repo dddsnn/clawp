@@ -33,7 +33,9 @@ from .helper import ScriptedProvider
 
 
 class LocalToolClient(tool.Client):
-    """Implement the client boundary without constructing MCP infrastructure."""
+    """
+    Implement the client boundary without constructing MCP infrastructure.
+    """
 
     def __init__(self):  # pyright: ignore[reportMissingSuperCall]
         self.started = False

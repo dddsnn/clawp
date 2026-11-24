@@ -217,7 +217,8 @@ class Agent(file.InfoProvider):
                         "Error waiting for unread chats task."
                     )
             # Resolve the active session at exit, not registration: compaction
-            # closes the old session and replaces it while the agent is running.
+            # closes the old session and replaces it while the agent is
+            # running.
             await self._exit_dependency(
                 self._sessions[-1], 20, "session", *args
             )
