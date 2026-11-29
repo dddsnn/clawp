@@ -17,6 +17,7 @@
 
 import asyncio
 import collections.abc as cl_abc
+import contextlib
 import dataclasses as dc
 import itertools as it
 import logging
@@ -131,7 +132,10 @@ class ChannelRouter(base.MessageSender, file.InfoProvider):
         status.read_task.cancel()
         try:
             async with asyncio.timeout(60):
-                await status.read_task
+                # A task cancelled before its first run cannot catch its own
+                # CancelledError; still close the channel in that case.
+                with contextlib.suppress(asyncio.CancelledError):
+                    await status.read_task
                 await status.channel.stop()
         except Exception:
             self._logger.exception(

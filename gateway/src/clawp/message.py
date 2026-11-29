@@ -674,7 +674,7 @@ class AgentMessage(ChatMessage):
                         error_model.message,
                         error_model.kwargs["finish_reason"],
                     )
-                if error_model.type == prov.OpenrouterChunkError.__name__:
+                elif error_model.type == prov.OpenrouterChunkError.__name__:
                     error = prov.OpenrouterChunkError(
                         error_model.message, error_model.kwargs["error_code"]
                     )

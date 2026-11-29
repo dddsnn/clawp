@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with clawp. If not, see <https://www.gnu.org/licenses/>.
 
+# ruff: noqa: E501
+
 import typing as t
 
 import openrouter.components as or_comp

@@ -15,6 +15,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with clawp. If not, see <https://www.gnu.org/licenses/>.
 
+import asyncio
 import contextlib
 import itertools as it
 from unittest.mock import AsyncMock, Mock
@@ -29,7 +30,9 @@ from clawp import channel as chan
 from clawp import file, store, tool, util
 from clawp import message as msg
 from clawp import model as mdl
+from clawp.agent import ChatSwitchError
 from clawp.agent.session import Session
+from clawp.provider import OpenrouterStreamReader
 
 from .helper import ScriptedProvider, equivalent_message
 
@@ -313,3 +316,416 @@ class TestSession:
             "agent",
             "tool",
         ]
+
+    async def test_completed_transaction_cannot_be_reused(self, session):
+        tx = await session.transaction()
+        async with tx:
+            pass
+        with pytest.raises(RuntimeError, match="already completed"):
+            async with tx:
+                pass
+
+    async def test_inactive_transaction_rejects_write(self, session):
+        tx = await session.transaction()
+        with pytest.raises(RuntimeError, match="not active"):
+            await tx.append_internal_message(msg.SystemMessage, "outside")
+        async with tx:
+            pass
+
+    async def test_transaction_wait_completes_after_exception(self, session):
+        tx = await session.transaction()
+        with pytest.raises(ValueError):
+            async with tx:
+                raise ValueError("failed operation")
+        await tx.wait()
+        assert tx.is_complete()
+
+    async def test_system_transaction_prevents_chat_switching(self, session):
+        async with await session.system_channel_transaction() as tx:
+            with pytest.raises(ChatSwitchError):
+                tx.active_chat = mdl.WebUiChatDescriptor(chat_id="")
+            assert tx.active_chat == mdl.SystemChatDescriptor(chat_id="")
+
+    async def test_system_transaction_restores_chat_after_error(self, session):
+        with pytest.raises(ValueError):
+            async with await session.system_channel_transaction():
+                raise ValueError("system operation failed")
+        async with await session.transaction() as tx:
+            assert tx.active_chat == mdl.WebUiChatDescriptor(chat_id="")
+
+    async def test_system_transaction_records_entry_and_exit(self, session):
+        async with await session.system_channel_transaction():
+            pass
+        contents = [await m.message.content for m in session.messages()]
+        assert len(contents) == 2
+        assert "cannot switch away" in contents[0]
+        assert "switched back" in contents[1]
+
+    async def test_provider_request_error_releases_transaction(
+        self, session, provider
+    ):
+        provider.stream_agent_message = AsyncMock(
+            side_effect=ValueError("provider failed")
+        )
+        with pytest.raises(ValueError, match="provider failed"):
+            async with await session.transaction() as tx:
+                await tx.request_responses()
+        async with await session.transaction() as tx:
+            await tx.append_internal_message(msg.SystemMessage, "recovered")
+        assert (
+            await list(session.messages())[-1].message.content == "recovered"
+        )
+
+    async def test_send_error_is_reported_in_continuation_context(
+        self, session, provider, sender
+    ):
+        sender.send = AsyncMock(
+            side_effect=[ValueError("delivery failed"), None]
+        )
+        provider.replies = [
+            [msg.AgentMessageContentPart(["first"])],
+            [msg.AgentMessageContentPart(["retry"])],
+        ]
+        async with await session.transaction() as tx:
+            await tx.request_responses()
+        context = provider.requests[1]
+        assert context[-1].role == "system"
+        assert "delivery failed" in context[-1].content
+        assert context[-2].content == "first"
+
+    async def test_storage_error_does_not_discard_in_memory_message(
+        self, session, sessions_store, monkeypatch
+    ):
+        monkeypatch.setattr(
+            sessions_store,
+            "append_message",
+            AsyncMock(side_effect=OSError("disk full")),
+        )
+        async with await session.transaction() as tx:
+            await tx.append_internal_message(msg.SystemMessage, "retained")
+        assert await next(session.messages()).message.content == "retained"
+
+    async def test_request_loop_stops_at_configured_bound(
+        self, session, provider
+    ):
+        provider.replies = [[lookup_call()] for _ in range(6)]
+        async with await session.transaction() as tx:
+            await tx.request_responses()
+        assert len(provider.requests) == 5
+
+    async def test_malformed_tool_arguments_become_correlated_error(
+        self, session, provider, tool_client
+    ):
+        provider.replies = [
+            [
+                msg.AgentMessageToolPart(
+                    [
+                        msg.ToolCall(
+                            id="invalid",
+                            function=msg.ToolCallFunction(
+                                name="lookup", arguments="{"
+                            ),
+                        )
+                    ]
+                )
+            ],
+            [],
+        ]
+        async with await session.transaction() as tx:
+            await tx.request_responses()
+        result = provider.requests[1][-1]
+        assert result.role == "tool"
+        assert result.tool_call_id == "invalid"
+        assert result.content.startswith("Error in tool call:")
+        assert tool_client.calls == []
+
+    async def test_request_timeout_cancels_provider(
+        self, session, provider, monkeypatch
+    ):
+        timeout = asyncio.timeout
+        cancelled = asyncio.Event()
+
+        async def blocked_request(*_args):
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        provider.stream_agent_message = blocked_request
+
+        def immediate_timeout(_delay):
+            return timeout(0)
+
+        monkeypatch.setattr(asyncio, "timeout", immediate_timeout)
+        async with await session.transaction() as tx:
+            await tx.request_responses()
+        assert cancelled.is_set()
+
+    async def test_cancelled_request_releases_transaction(
+        self, session, provider
+    ):
+        started = asyncio.Event()
+
+        async def blocked_request(*_args):
+            started.set()
+            await asyncio.Future()
+
+        provider.stream_agent_message = blocked_request
+
+        async def request():
+            async with await session.transaction() as tx:
+                await tx.request_responses()
+
+        task = asyncio.create_task(request())
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        async with await session.transaction() as tx:
+            await tx.append_internal_message(
+                msg.SystemMessage, "after cancellation"
+            )
+        assert session.num_messages == 1
+
+    async def test_transaction_holds_compound_writes_together(self, session):
+        waiting = asyncio.Event()
+
+        async def second_writer():
+            waiting.set()
+            async with await session.transaction() as tx:
+                await tx.append_internal_message(msg.SystemMessage, "second")
+
+        async with await session.transaction() as tx:
+            await tx.append_internal_message(msg.SystemMessage, "first-a")
+            task = asyncio.create_task(second_writer(), eager_start=True)
+            await waiting.wait()
+            assert not task.done()
+            await tx.append_internal_message(msg.SystemMessage, "first-b")
+        await task
+        assert [await m.message.content for m in session.messages()] == [
+            "first-a",
+            "first-b",
+            "second",
+        ]
+
+    async def test_shutdown_waits_for_transaction_completion(
+        self, sessions_store, provider, sender, tool_client
+    ):
+        info = Mock(spec_set=file.InfoManager)
+        info.missing_messages = AsyncMock(return_value=[])
+        session = Session(
+            0,
+            model_config=mdl.ModelConfig(
+                name="test",
+                doom_loop_max_requests=5,
+                message_send_timeout=we.TimeDelta(seconds=5),
+                request_timeout=we.TimeDelta(seconds=10),
+            ),
+            sessions_store=sessions_store.for_session(0),
+            message_sender=sender,
+            info_manager=info,
+            provider=provider,
+            mcp_client=tool_client,
+            active_chat=mdl.WebUiChatDescriptor(chat_id=""),
+        )
+        await session.__aenter__()
+        tx = await session.transaction()
+        async with tx:
+            shutdown = asyncio.create_task(
+                session.__aexit__(None, None, None), eager_start=True
+            )
+            assert not shutdown.done()
+            await tx.append_internal_message(msg.SystemMessage, "final")
+        await shutdown
+        assert tx.is_complete()
+
+    async def test_stream_is_published_before_finalization_and_persisted_after(
+        self, session, provider, sessions_store, sender
+    ):
+        release = asyncio.Event()
+        published = asyncio.Event()
+        observations = []
+
+        async def subscribe():
+            async for entry in session.subscribe():
+                observations.append(entry)
+                published.set()
+                break
+
+        async def stream_agent_message(parts, *_args):
+            async def stream():
+                await parts.append(msg.AgentMessageContentPart(["hello"]))
+                await release.wait()
+                await parts.finalize()
+
+            return stream()
+
+        async def request():
+            async with await session.transaction() as tx:
+                await tx.request_responses()
+
+        provider.stream_agent_message = stream_agent_message
+        subscriber = asyncio.create_task(subscribe(), eager_start=True)
+        task = asyncio.create_task(request())
+        try:
+            await published.wait()
+            (entry,) = observations
+            assert not entry.message.finalized()
+            assert sender.sent == []
+            _, persisted = await sessions_store.load_or_create(0)
+            assert persisted == []
+        finally:
+            release.set()
+            await task
+            await subscriber
+        assert entry.message.finalized()
+        _, persisted = await sessions_store.load_or_create(0)
+        assert equivalent_message(
+            await persisted[0].model, await entry.message.model
+        )
+
+    async def test_send_timeout_reports_error_and_cancels_send(
+        self, session, provider, sender, monkeypatch
+    ):
+        timeout = asyncio.timeout
+        cancelled = asyncio.Event()
+
+        async def send(_message):
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        sender.send = send
+        provider.replies = [[msg.AgentMessageContentPart(["hello"])], []]
+
+        def immediate_send_timeout(delay):
+            return timeout(0 if delay == 5 else delay)
+
+        monkeypatch.setattr(asyncio, "timeout", immediate_send_timeout)
+        async with await session.transaction() as tx:
+            await tx.request_responses()
+        assert cancelled.is_set()
+        assert "TimeoutError" in provider.requests[1][-1].content
+
+    async def test_multiple_waiting_transactions_do_not_interleave(
+        self, session
+    ):
+        first_acquired = asyncio.Event()
+        finish_first = asyncio.Event()
+        second_acquired = asyncio.Event()
+
+        async def first_waiter():
+            async with await session.transaction():
+                first_acquired.set()
+                await finish_first.wait()
+
+        async def second_waiter():
+            async with await session.transaction():
+                second_acquired.set()
+
+        async with await session.transaction():
+            first = asyncio.create_task(first_waiter(), eager_start=True)
+            second = asyncio.create_task(second_waiter(), eager_start=True)
+        try:
+            await first_acquired.wait()
+            assert not second_acquired.is_set()
+        finally:
+            finish_first.set()
+            await asyncio.gather(first, second)
+
+    async def test_session_operation_runs_after_correlated_tool_result(
+        self, session, provider, tool_client
+    ):
+        observed = []
+
+        async def operation(tx):
+            observed.extend(entry.message.role for entry in tx.messages())
+            await tx.append_internal_message(msg.SystemMessage, "operation")
+
+        tool_client.call_tool = AsyncMock(
+            return_value=tool.SessionOperationToolResult(
+                raw_result=CallToolResult(
+                    content=[], structured_content=None, meta=None
+                ),
+                content_string="result",
+                operation=operation,
+            )
+        )
+        provider.replies = [[lookup_call()], []]
+        async with await session.transaction() as tx:
+            await tx.request_responses()
+        assert observed == ["agent", "tool"]
+        assert provider.requests[1][-1].content == "operation"
+
+    async def test_cancelling_stream_finalizes_partial_message(
+        self, session, provider, sender
+    ):
+        started = asyncio.Event()
+
+        async def chunks():
+            started.set()
+            await asyncio.Future()
+            yield
+
+        async def stream(parts, *_args):
+            # SDK stream is an async iterable; use the real reader with a
+            # local blocked iterator rather than opening an HTTP response.
+            reader = OpenrouterStreamReader(parts, chunks())  # pyright: ignore[reportArgumentType]
+            return reader.read_message()
+
+        provider.stream_agent_message = stream
+
+        async def request():
+            async with await session.transaction() as tx:
+                await tx.request_responses()
+
+        task = asyncio.create_task(request())
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        message = list(session.messages())[-1].message
+        await message.wait_finalized()
+        assert message.finalized()
+        assert sender.sent == []
+
+    async def test_provider_stream_failure_finalizes_without_sending(
+        self, session, provider, sender
+    ):
+        async def chunks():
+            raise OSError("stream failed")
+            yield  # pyright: ignore[reportUnreachable]
+
+        async def stream(parts, *_args):
+            reader = OpenrouterStreamReader(parts, chunks())  # pyright: ignore[reportArgumentType]
+            return reader.read_message()
+
+        provider.stream_agent_message = stream
+        with pytest.raises(ExceptionGroup) as error:
+            async with await session.transaction() as tx:
+                await tx.request_responses()
+        assert error.value.subgroup(OSError) is not None
+        message = list(session.messages())[-1].message
+        await message.wait_finalized()
+        assert message.finalized()
+        assert sender.sent == []
+
+    async def test_multiple_tool_calls_preserve_call_order_in_continuation(
+        self, session, provider
+    ):
+        calls = [
+            msg.ToolCall(
+                id=id,
+                function=msg.ToolCallFunction(name="lookup", arguments="{}"),
+            )
+            for id in ["first", "second"]
+        ]
+        provider.replies = [[msg.AgentMessageToolPart(calls)], []]
+        async with await session.transaction() as tx:
+            await tx.request_responses()
+        assert [
+            m.tool_call_id
+            for m in provider.requests[1]
+            if isinstance(m, mdl.ToolMessage)
+        ] == ["first", "second"]

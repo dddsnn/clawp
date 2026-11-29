@@ -43,6 +43,7 @@ class ScriptedProvider(prov.Provider):
 def equivalent_message(left: mdl.Message | None, right: mdl.Message | None):
     if left is None or right is None:
         return False
-    # Persistence truncates timestamps to milliseconds; compare their serialized
-    # representation rather than the higher-precision in-memory instants.
+    # Persistence truncates timestamps to milliseconds; compare their
+    # serialized representation rather than the higher-precision in-memory
+    # instants.
     return left.model_dump(mode="json") == right.model_dump(mode="json")
