@@ -182,6 +182,19 @@ Channels own unread/read semantics. Calling `get_unread_messages()` consumes
 messages and updates the adapter's read marker. Adapters also prevent outgoing
 messages while unread input remains, preserving conversational ordering.
 
+The unread worker waits for the current response transaction to finish. To
+avoid starving active-chat input during successive provider/tool rounds,
+`Agent` also injects the router's unread-message getter into every `Session`,
+including replacements after compaction. Before each provider round, the
+session consumes input for its current active chat through the normal incoming
+message append path, inside the existing transaction and request timeout.
+This happens after the preceding tool batch completes, without switching to
+other chats. System-channel rounds do not consume channel input. An arrival
+while a response is streaming may still block that response's send; the next
+retry sees the new input, rather than repeatedly retrying with stale context.
+Queued inbox notifications for already-consumed input become no-ops. The
+configured provider request limit still bounds the entire response loop.
+
 ### Provider and tool loop
 
 For one requested response, `Session`:
