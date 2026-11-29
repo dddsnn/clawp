@@ -123,10 +123,13 @@ class TestModelValidation:
         ):
             mdl.ToolSpecification(include=include, exclude=exclude, options={})
 
-    @pytest.mark.parametrize("extension", ["py", ".", ".tar.gz", ".a b"])
-    def test_save_action_extension_must_be_single_dotted_suffix(
-        self, extension
-    ):
+    @pytest.mark.parametrize("extension", [".py", ".tar.gz"])
+    def test_save_action_extension_can_be_a_dotted_suffix(self, extension):
+        config = mdl.SaveActionConfig(save_actions={extension: ["format"]})
+        assert config.save_actions[extension] == ["format"]
+
+    @pytest.mark.parametrize("extension", ["py", ".", ".a b"])
+    def test_save_action_extension_must_be_a_dotted_suffix(self, extension):
         with pytest.raises(pydantic.ValidationError):
             mdl.SaveActionConfig(save_actions={extension: ["format"]})
 

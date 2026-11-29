@@ -39,7 +39,7 @@ class SaveActionConfig(base.BaseModel):
     """
 
     save_actions: dict[
-        t.Annotated[str, pyd.StringConstraints(pattern=r"^\.[^.\s]+$")],
+        t.Annotated[str, pyd.StringConstraints(pattern=r"^\.[^\s]+$")],
         list[str],
     ]
 
