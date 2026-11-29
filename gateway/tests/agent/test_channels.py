@@ -178,3 +178,62 @@ class TestInbox:
             pass
         for channel in router.channels.values():
             channel.stop.assert_awaited_once()
+
+    @pytest.mark.parametrize("after_compaction", [False, True])
+    async def test_busy_arrival_is_read_before_retrying_guarded_send(
+        self, make_agent, provider, monkeypatch, after_compaction
+    ):
+        inbox_processed = asyncio.Event()
+        async with make_agent() as agent:
+            if after_compaction:
+                provider.replies = [[msg.AgentMessageContentPart(["summary"])]]
+                await agent.compact_session()
+            web = agent.web_ui_channel
+            send = AsyncMock(wraps=web.send)
+            monkeypatch.setattr(web, "send", send)
+            handle = agent._handle_first_unread_chat_locked
+
+            async def observe_inbox(*args):
+                await handle(*args)
+                inbox_processed.set()
+
+            monkeypatch.setattr(
+                agent, "_handle_first_unread_chat_locked", observe_inbox
+            )
+            stream = provider.stream_agent_message
+
+            async def arrive_while_streaming(*args):
+                stream_reply = await stream(*args)
+
+                async def produce():
+                    if len(provider.requests) == 1:
+                        await web.add_incoming_user_message(
+                            we.Instant.now(), "new instruction"
+                        )
+                    await stream_reply
+
+                return produce()
+
+            provider.requests.clear()
+            provider.stream_agent_message = arrive_while_streaming
+            provider.replies = [
+                [msg.AgentMessageContentPart(["stale response"])],
+                [msg.AgentMessageContentPart(["updated response"])],
+                *[[] for _ in range(5)],
+            ]
+            await agent.request_response()
+            async with asyncio.timeout(5):
+                await inbox_processed.wait()
+            assert [
+                m.content for m in provider.requests[1] if m.role == "user"
+            ] == ["new instruction"]
+            assert len(provider.requests) == 2
+            assert [
+                await call.args[0].content for call in send.await_args_list
+            ] == ["stale response", "updated response"]
+            assert await web.num_unread_messages("") == 0
+            assert [
+                await item.message.content
+                for item in agent.messages()
+                if item.message.role == "user"
+            ] == ["new instruction"]
