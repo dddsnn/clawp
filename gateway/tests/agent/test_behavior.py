@@ -66,13 +66,14 @@ class TestCompaction:
     async def test_empty_summaries_have_bounded_retries(
         self, make_agent, provider
     ):
+        attempts = clawp.agent.Agent.MAX_REQUEST_COMPACTION_SUMMARY_ATTEMPTS
         async with make_agent() as agent:
-            provider.replies = [[] for _ in range(5)]
+            provider.replies = [[] for _ in range(attempts)]
             with pytest.raises(
                 clawp.agent.CompactionError, match="no compaction summary"
             ):
                 await agent.compact_session()
-            assert len(provider.requests) == 5
+            assert len(provider.requests) == attempts
             assert {
                 m.message_offset.session_seq for m in agent.messages()
             } == {0}
