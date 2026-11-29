@@ -15,11 +15,13 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with clawp. If not, see <https://www.gnu.org/licenses/>.
 
+import asyncio
 import pathlib
 import shlex
 from unittest.mock import AsyncMock, Mock
 
 import fastmcp
+import fastmcp.tools
 import mcp.types
 import pytest
 from fastmcp.client.client import CallToolResult
@@ -353,3 +355,88 @@ class TestClient:
         servers[2].__aexit__.assert_awaited_once()
         with pytest.raises(ValueError, match="not initialized"):
             _ = client.tools
+
+
+class TestToolCancellation:
+    async def test_cancelled_client_call_propagates_to_remote(
+        self, tool_client
+    ):
+        client, remote, *_ = tool_client
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def blocked(*_args):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        remote.call_tool.side_effect = blocked
+        async with client, asyncio.timeout(5):
+            task = asyncio.create_task(client.call_tool("allowed", {}))
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert cancelled.is_set()
+
+    async def test_cancelled_environment_lookup_does_not_execute_shell(
+        self, shell_server
+    ):
+        server, connection, _, environment = shell_server
+        started = asyncio.Event()
+
+        async def blocked():
+            started.set()
+            await asyncio.Future()
+
+        environment.side_effect = blocked
+        async with asyncio.timeout(5):
+            task = asyncio.create_task(server.shell("true"))
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        connection.run.assert_not_called()
+
+
+class TestSaveActionForwarding:
+    async def test_write_forwards_before_running_actions(
+        self, filesystem_server, monkeypatch
+    ):
+        server, *_ = filesystem_server
+        events = []
+        result = fastmcp.tools.ToolResult(content="written")
+
+        async def forward(**kwargs):
+            events.append(("write", kwargs))
+            return result
+
+        async def actions(path):
+            events.append(("actions", path))
+            return "\nlint failed"
+
+        monkeypatch.setattr(builtin.tool_tf, "forward", forward)
+        monkeypatch.setattr(server, "_apply_save_actions", actions)
+        output = await server._wrap_write_file("code.py", "content")
+        assert events == [
+            ("write", {"path": "code.py", "content": "content"}),
+            ("actions", pathlib.Path("code.py")),
+        ]
+        assert output.content[0].text == "written\nlint failed"
+
+    async def test_failed_write_does_not_run_save_actions(
+        self, filesystem_server, monkeypatch
+    ):
+        server, *_ = filesystem_server
+        monkeypatch.setattr(
+            builtin.tool_tf,
+            "forward",
+            AsyncMock(side_effect=OSError("write failed")),
+        )
+        actions = AsyncMock()
+        monkeypatch.setattr(server, "_apply_save_actions", actions)
+        with pytest.raises(OSError, match="write failed"):
+            await server._wrap_write_file("code.py", "content")
+        actions.assert_not_awaited()
