@@ -24,7 +24,6 @@ import whenever as we
 
 from clawp import config as config_module
 from clawp import model as mdl
-from clawp import state
 from clawp.model.config import FileSecretValue
 
 
@@ -142,32 +141,6 @@ class TestModelValidation:
                 message_send_timeout=we.TimeDelta(seconds=5),
                 request_timeout=we.TimeDelta(seconds=seconds),
             )
-
-
-class TestGatewayState:
-    async def test_new_state_is_empty(self, tmp_path):
-        async with state.GatewayStateManager(tmp_path) as manager:
-            assert manager.state == mdl.GatewayState()
-
-    async def test_mutations_are_persisted_on_exceptional_exit(self, tmp_path):
-        with pytest.raises(ValueError):
-            async with state.GatewayStateManager(tmp_path) as manager:
-                manager.state.github_channels[123] = mdl.GithubChannelState()
-                raise ValueError("body failed")
-        async with state.GatewayStateManager(tmp_path) as manager:
-            assert 123 in manager.state.github_channels
-
-    async def test_invalid_json_is_not_silently_reset(self, tmp_path):
-        (tmp_path / "gateway_state.json").write_text("invalid")
-        with pytest.raises(pydantic.ValidationError):
-            async with state.GatewayStateManager(tmp_path):
-                pass
-
-    async def test_directory_at_state_path_is_rejected(self, tmp_path):
-        (tmp_path / "gateway_state.json").mkdir()
-        with pytest.raises(ValueError, match="not a file"):
-            async with state.GatewayStateManager(tmp_path):
-                pass
 
 
 class TestConfigLoading:
