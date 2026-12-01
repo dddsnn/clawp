@@ -18,6 +18,7 @@
 import asyncio
 from unittest.mock import AsyncMock, Mock
 
+import pydantic as pyd
 import pytest
 
 from clawp import channel as chan
@@ -99,15 +100,11 @@ class TestAgentConstruction:
         async with agent:
             provider.replies = [[msg.AgentMessageContentPart(["hello"])]]
             await agent.request_response()
-        reopened = chan.WebUiChannel(
-            agent.workspace_dir.parent / "web_ui", mdl.WebUiChannelState()
-        )
-        await reopened.start(agent)
-        try:
-            assert [m.content for m in reopened._messages] == ["hello"]
-            assert await reopened.num_unread_messages("") == 0
-        finally:
-            await reopened.stop()
+        async with store.JsonlIO(
+            agent.workspace_dir.parent / "web_ui" / "messages.jsonl",
+            pyd.TypeAdapter(mdl.Message),
+        ) as history:
+            assert [m.content async for m in history.read_all()] == ["hello"]
 
     @pytest.mark.parametrize(
         "discover", [False, True], ids=["hatching", "discovery"]

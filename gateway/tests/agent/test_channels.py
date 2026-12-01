@@ -16,14 +16,17 @@
 # along with clawp. If not, see <https://www.gnu.org/licenses/>.
 
 import asyncio
+import contextlib
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 import whenever as we
+from fastmcp.client.client import CallToolResult
 
 from clawp import channel as chan
 from clawp import message as msg
 from clawp import model as mdl
+from clawp import tool
 from clawp.agent import Agent, AgentRepository
 
 
@@ -181,13 +184,31 @@ class TestInbox:
 
     @pytest.mark.parametrize("after_compaction", [False, True])
     async def test_busy_arrival_is_deferred_until_current_work_finishes(
-        self, make_agent, provider, monkeypatch, after_compaction
+        self,
+        make_agent,
+        provider,
+        client_factory,
+        monkeypatch,
+        after_compaction,
     ):
         inbox_processed = asyncio.Event()
         async with make_agent() as agent:
             if after_compaction:
                 provider.replies = [[msg.AgentMessageContentPart(["summary"])]]
                 await agent.compact_session()
+            client = client_factory.constructions[0].client
+            tool_context = Mock(spec_set=tool.ClientSessionTransactionContext)
+            tool_context.call_tool.return_value = tool.ToolResult(
+                raw_result=CallToolResult(
+                    content=[], structured_content=None, meta=None
+                ),
+                content_string="finished local work",
+            )
+            monkeypatch.setattr(
+                client,
+                "with_session_transaction",
+                Mock(return_value=contextlib.nullcontext(tool_context)),
+            )
             web = agent.web_ui_channel
             send = AsyncMock(wraps=web.send)
             monkeypatch.setattr(web, "send", send)
@@ -206,9 +227,10 @@ class TestInbox:
                 stream_reply = await stream(*args)
 
                 async def produce():
-                    if len(provider.requests) == 1:
+                    if len(provider.requests) <= 2:
                         await web.add_incoming_user_message(
-                            we.Instant.now(), "new instruction"
+                            we.Instant.now(),
+                            f"new instruction {len(provider.requests)}",
                         )
                     await stream_reply
 
@@ -217,6 +239,17 @@ class TestInbox:
             provider.requests.clear()
             provider.stream_agent_message = arrive_while_streaming
             provider.replies = [
+                [
+                    msg.AgentMessageToolPart(
+                        [
+                            msg.ToolCall(
+                                function=msg.ToolCallFunction(
+                                    name="local", arguments="{}"
+                                )
+                            )
+                        ]
+                    )
+                ],
                 [msg.AgentMessageContentPart(["current response"])],
                 [msg.AgentMessageContentPart(["updated response"])],
                 *[[] for _ in range(5)],
@@ -225,9 +258,10 @@ class TestInbox:
             async with asyncio.timeout(5):
                 await inbox_processed.wait()
             assert [
-                m.content for m in provider.requests[1] if m.role == "user"
-            ] == ["new instruction"]
-            assert len(provider.requests) == 2
+                m.content for m in provider.requests[2] if m.role == "user"
+            ] == ["new instruction 1", "new instruction 2"]
+            assert not any(m.role == "user" for m in provider.requests[1])
+            assert len(provider.requests) == 3
             assert not any(
                 "error delivering" in content
                 for content in [
@@ -244,4 +278,4 @@ class TestInbox:
                 await item.message.content
                 for item in agent.messages()
                 if item.message.role == "user"
-            ] == ["new instruction"]
+            ] == ["new instruction 1", "new instruction 2"]

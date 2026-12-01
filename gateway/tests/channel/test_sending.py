@@ -130,18 +130,22 @@ class TestBuiltinSend:
         assert await builtin_chat.count() == 0
         assert await builtin_chat.read() == []
 
+    @pytest.mark.parametrize("pause_after_append", [False, True])
     async def test_input_arriving_during_send_remains_unread(
-        self, builtin_chat, monkeypatch
+        self, builtin_chat, monkeypatch, pause_after_append
     ):
         started = asyncio.Event()
         release = asyncio.Event()
         original = builtin_chat.channel._append_message
 
         async def pause_outgoing(*args):
+            if pause_after_append:
+                await original(*args)
             if isinstance(args[-1], mdl.AgentMessage):
                 started.set()
                 await release.wait()
-            await original(*args)
+            if not pause_after_append:
+                await original(*args)
 
         monkeypatch.setattr(
             builtin_chat.channel, "_append_message", pause_outgoing
@@ -178,6 +182,75 @@ class TestBuiltinSend:
             "pending before send",
             "pending after send",
         ]
+
+    async def test_failed_append_keeps_pending_input(
+        self, builtin_chat, monkeypatch
+    ):
+        await builtin_chat.receive("pending")
+        monkeypatch.setattr(
+            builtin_chat.channel,
+            "_append_message",
+            AsyncMock(side_effect=OSError("disk full")),
+        )
+        with pytest.raises(OSError, match="disk full"):
+            await builtin_chat.send()
+        assert [m.message.content for m in await builtin_chat.read()] == [
+            "pending"
+        ]
+
+
+async def test_crossed_agent_sends_keep_both_inboxes(tmp_path):
+    left, right = agent_identity("Left"), agent_identity("Right")
+    repo = Mock(spec_set=AgentRepository)
+    agents = {left.information.id: left, right.information.id: right}
+    repo.get_agent.side_effect = agents.__getitem__
+    left_channel = chan.AgentChannel(
+        repo, tmp_path / "left", mdl.AgentChannelState()
+    )
+    right_channel = chan.AgentChannel(
+        repo, tmp_path / "right", mdl.AgentChannelState()
+    )
+    left.channels = {"agent": left_channel}
+    right.channels = {"agent": right_channel}
+    await left_channel.start(left)
+    await right_channel.start(right)
+    try:
+        to_right = outgoing(
+            left_channel,
+            mdl.AgentChatDescriptor(chat_id=str(right.information.id)),
+            "from left",
+        )
+        to_left = outgoing(
+            right_channel,
+            mdl.AgentChatDescriptor(chat_id=str(left.information.id)),
+            "from right",
+        )
+        await asyncio.gather(
+            left_channel.send(to_right), right_channel.send(to_left)
+        )
+        assert (
+            await left_channel.num_unread_messages(str(right.information.id))
+            == 1
+        )
+        assert (
+            await right_channel.num_unread_messages(str(left.information.id))
+            == 1
+        )
+        assert [
+            m.message.content
+            for m in await left_channel.get_unread_messages(
+                str(right.information.id)
+            )
+        ] == ["from right"]
+        assert [
+            m.message.content
+            for m in await right_channel.get_unread_messages(
+                str(left.information.id)
+            )
+        ] == ["from left"]
+    finally:
+        await left_channel.stop()
+        await right_channel.stop()
 
 
 @pytest.fixture(params=["github", "matrix"])
@@ -218,7 +291,7 @@ async def external_chat(request, tmp_path, monkeypatch):
         transport = Mock()
         monkeypatch.setattr(channel, "_create_comment_sync", transport)
 
-        async def receive(content):
+        def receive(content):
             message = mdl.UserMessage(
                 metadata=mdl.GithubChatMessageMetadata(
                     chat=chat,
@@ -250,7 +323,7 @@ async def external_chat(request, tmp_path, monkeypatch):
         transport = client.room_send
         channel._unread_message_events[chat.chat_id] = []
 
-        async def receive(content):
+        def receive(content):
             metadata = mdl.MatrixChatMessageMetadata(
                 chat=chat,
                 time=we.Instant.now(),
@@ -276,7 +349,7 @@ async def external_chat(request, tmp_path, monkeypatch):
 class TestExternalSend:
     async def test_send_does_not_consume_pending_input(self, external_chat):
         channel, chat, receive, transport = external_chat
-        await receive("pending")
+        receive("pending")
         message = outgoing(channel, chat)
         await channel.send(message)
         transport.assert_called_once()
@@ -289,7 +362,7 @@ class TestExternalSend:
 
     async def test_failed_send_does_not_consume_input(self, external_chat):
         channel, chat, receive, transport = external_chat
-        await receive("pending")
+        receive("pending")
         transport.side_effect = OSError("transport failed")
         message = outgoing(channel, chat)
         with pytest.raises(OSError, match="transport failed"):
@@ -298,3 +371,21 @@ class TestExternalSend:
             m.message.content
             for m in await channel.get_unread_messages(chat.chat_id)
         ] == ["pending"]
+
+    async def test_input_arriving_during_transport_remains_unread(
+        self, external_chat
+    ):
+        channel, chat, receive, transport = external_chat
+        receive("before send")
+
+        def arrive_during_send(*_args, **_kwargs):
+            receive("during send")
+
+        transport.side_effect = arrive_during_send
+        message = outgoing(channel, chat)
+        await channel.send(message)
+        assert await channel.num_unread_messages(chat.chat_id) == 2
+        assert [
+            m.message.content
+            for m in await channel.get_unread_messages(chat.chat_id)
+        ] == ["before send", "during send"]

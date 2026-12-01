@@ -156,8 +156,6 @@ class MatrixChannel(base.Channel):
 
     async def send(self, message: msg.AgentMessage) -> None:
         assert message.metadata.chat.channel == "matrix"
-        if self._unread_message_events.get(message.metadata.chat.chat_id, []):
-            raise base.ChannelError("can't send if there are unread messages")
         await self._client.room_send(
             message.metadata.chat.chat_id,
             message_type="m.room.message",

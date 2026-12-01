@@ -217,7 +217,10 @@ class WebUiChannel(base.Channel):
 
     async def num_unread_messages(self, chat_id: str) -> int:
         self._assert_valid_chat_id(chat_id)
-        return len(self._messages) - self._read_offset
+        return sum(
+            isinstance(m, mdl.UserMessage)
+            for m in self._messages[self._read_offset :]
+        )
 
     async def get_unread_messages(
         self, chat_id: str
@@ -228,10 +231,8 @@ class WebUiChannel(base.Channel):
         incoming_messages = []
         for m in unread_messages:
             if isinstance(m, mdl.AgentMessage):
-                self._logger.warning(
-                    "Skipping agent message that was part of unread messages, "
-                    "probably due to unclean shutdown."
-                )
+                # Outgoing history does not count as input, and sending does
+                # not advance the cursor past unread incoming messages.
                 continue
             incoming_messages.append(self._make_incoming_message(m))
         return incoming_messages
@@ -253,10 +254,7 @@ class WebUiChannel(base.Channel):
 
     async def send(self, message: msg.AgentMessage) -> None:
         chat_message = await message.model
-        if len(self._messages) != self._read_offset:
-            raise base.ChannelError("can't send if there are unread messages")
         await self._append_message(chat_message)
-        self._read_offset = len(self._messages)
 
     async def add_incoming_user_message(
         self, time: we.Instant, content: str
@@ -445,7 +443,9 @@ class AgentChannel(base.Channel):
         read_offset = self._get_read_offset(
             peer_agent.information.id, default=0
         )
-        return len(messages) - read_offset
+        return sum(
+            isinstance(m, mdl.UserMessage) for m in messages[read_offset:]
+        )
 
     async def get_unread_messages(
         self, chat_id: str
@@ -460,10 +460,8 @@ class AgentChannel(base.Channel):
         incoming_messages = []
         for m in unread_messages:
             if isinstance(m, mdl.AgentMessage):
-                self._logger.warning(
-                    "Skipping agent message that was part of unread messages, "
-                    "probably due to unclean shutdown."
-                )
+                # Outgoing history does not count as input, and sending does
+                # not advance the cursor past unread incoming messages.
                 continue
             incoming_messages.append(self._make_incoming_message(m))
         return incoming_messages
@@ -496,14 +494,7 @@ class AgentChannel(base.Channel):
             )
         assert isinstance(recipient_channel, AgentChannel)
         chat_message = await message.model
-        messages = self._messages.setdefault(recipient.information.id, [])
-        read_offset = self._get_read_offset(
-            recipient.information.id, default=0
-        )
-        if len(messages) != read_offset:
-            raise base.ChannelError("can't send if there are unread messages")
         await self._append_message(recipient.information.id, chat_message)
-        self._set_read_offset(recipient.information.id, len(messages))
         await recipient_channel.add_incoming_agent_message(
             message, self._agent
         )
