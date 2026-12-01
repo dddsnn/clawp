@@ -247,20 +247,36 @@ class TestBuiltinSend:
         assert await builtin_chat.read() == []
 
     async def test_input_is_not_consumed_before_persistence_finishes(
-        self, builtin_chat
+        self, builtin_chat, monkeypatch
     ):
         channel = builtin_chat.channel
         if isinstance(channel, chan.WebUiChannel):
             io = channel._messages_io
         else:
             io = channel._io_for_chat(uuid.UUID(builtin_chat.chat.chat_id))
-        async with io._lock:
-            receiving = asyncio.create_task(
-                builtin_chat.receive("pending write"), eager_start=True
-            )
-            assert await builtin_chat.count() == 0
-            assert await builtin_chat.read() == []
-        await receiving
+        append_entered = asyncio.Event()
+        original = io.append
+
+        async def observe_append(message):
+            append_entered.set()
+            await original(message)
+
+        monkeypatch.setattr(io, "append", observe_append)
+        receiving = None
+        try:
+            async with io._lock:
+                receiving = asyncio.create_task(
+                    builtin_chat.receive("pending write")
+                )
+                # Agent-message finalization may yield before persistence;
+                # wait for the real append call, not just task startup.
+                async with asyncio.timeout(5):
+                    await append_entered.wait()
+                assert await builtin_chat.count() == 0
+                assert await builtin_chat.read() == []
+        finally:
+            if receiving is not None:
+                await receiving
         assert [m.message.content for m in await builtin_chat.read()] == [
             "pending write"
         ]
