@@ -265,9 +265,9 @@ class TestBuiltinSend:
             "pending write"
         ]
 
-    @pytest.mark.parametrize("cancel_by_timeout", [False, True])
+    @pytest.mark.parametrize("cancellation", ["cancel", "timeout", "repeated"])
     async def test_cancel_after_write_preserves_cursor_alignment(
-        self, builtin_chat, monkeypatch, cancel_by_timeout
+        self, builtin_chat, monkeypatch, cancellation
     ):
         channel = builtin_chat.channel
         if isinstance(channel, chan.WebUiChannel):
@@ -298,7 +298,7 @@ class TestBuiltinSend:
         sending = asyncio.create_task(send())
         try:
             await written.wait()
-            if cancel_by_timeout:
+            if cancellation == "timeout":
                 timeout.reschedule(loop.time())
             else:
                 sending.cancel()
@@ -306,15 +306,28 @@ class TestBuiltinSend:
             checkpoint = asyncio.Event()
             loop.call_soon(checkpoint.set)
             await checkpoint.wait()
+            if cancellation == "repeated":
+                sending.cancel()
+                checkpoint.clear()
+                loop.call_soon(checkpoint.set)
+                await checkpoint.wait()
+            assert not sending.done()
+            # A new writer must wait for the cancelled owner's commit, too.
+            receiving = asyncio.create_task(
+                builtin_chat.receive("new input"), eager_start=True
+            )
+            assert not receiving.done()
         finally:
             release_worker.set()
         with pytest.raises(
-            TimeoutError if cancel_by_timeout else asyncio.CancelledError
+            TimeoutError
+            if cancellation == "timeout"
+            else asyncio.CancelledError
         ):
             await sending
         await worker_finished.wait()
+        await receiving
         monkeypatch.setattr(io, "_sync_append", original)
-        await builtin_chat.receive("new input")
         assert [m.message.content for m in await builtin_chat.read()] == [
             "new input"
         ]

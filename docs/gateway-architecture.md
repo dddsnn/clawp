@@ -189,8 +189,13 @@ Sending leaves the offset unchanged, so outgoing entries in that suffix are
 normal and skipped on retrieval. Each mixed log serializes its complete
 append/create/retry operation and adds a message to live history only after
 persistence succeeds, keeping memory order and persisted cursor positions
-aligned. Per-peer append locks are released before agent-to-agent delivery.
-No persisted-state migration is needed.
+aligned. Once a local append starts, cancellation (including send timeout)
+is deferred until the owned disk/live-history commit settles: cancelling
+`to_thread` would not stop its worker write. The append lock remains held
+through that commit, including repeated cancellation, and cancellation is then
+propagated. This can extend the caller's timeout while local IO finishes; it
+does not make remote delivery atomic. Per-peer append locks are released before
+agent-to-agent delivery. No persisted-state migration is needed.
 
 Automatic delivery waits for the current response/tool loop's transaction to
 finish. This preserves an uninterrupted work period (focus behavior), then

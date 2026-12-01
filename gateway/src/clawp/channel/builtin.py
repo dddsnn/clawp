@@ -16,6 +16,7 @@
 # along with clawp. If not, see <https://www.gnu.org/licenses/>.
 
 import asyncio
+import collections.abc as cl_abc
 import pathlib
 import typing as t
 import uuid
@@ -30,6 +31,25 @@ from . import base
 
 if t.TYPE_CHECKING:
     from .. import agent as agt
+
+
+async def _finish_append(
+    operation: cl_abc.Coroutine[t.Any, t.Any, None],
+) -> None:
+    """Own a disk/live-history commit until IO settles, then cancel."""
+    task = asyncio.create_task(operation)
+    cancellation = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as e:
+            # JsonlIO's worker threads keep running after cancellation. Keep
+            # ownership (and the caller's append lock) until both the write
+            # and live-history update finish, even across repeated cancels.
+            cancellation = e
+    task.result()
+    if cancellation is not None:
+        raise cancellation
 
 
 class SystemChannel(base.Channel):
@@ -187,17 +207,22 @@ class WebUiChannel(base.Channel):
         # cannot race to create the file. Publish to memory only after writing,
         # preserving the same order for persisted cursors and live readers.
         async with self._append_lock:
-            try:
-                await self._messages_io.append(message)
-            except FileNotFoundError:
-                await self._messages_io.create(
-                    {
-                        "version": self._MESSAGES_VERSION,
-                        "channel": "web_ui",
-                    }
-                )
-                await self._messages_io.append(message)
-            self._messages.append(message)
+            await _finish_append(self._append_message_locked(message))
+
+    async def _append_message_locked(
+        self, message: mdl.UserMessage | mdl.AgentMessage
+    ) -> None:
+        try:
+            await self._messages_io.append(message)
+        except FileNotFoundError:
+            await self._messages_io.create(
+                {
+                    "version": self._MESSAGES_VERSION,
+                    "channel": "web_ui",
+                }
+            )
+            await self._messages_io.append(message)
+        self._messages.append(message)
 
     @property
     def type(self) -> t.Literal["web_ui"]:
@@ -404,19 +429,28 @@ class AgentChannel(base.Channel):
         # Keep each log's memory and disk order identical, including creation.
         # This lock ends before send() delivers to another agent's channel.
         async with lock:
-            io = self._io_for_chat(peer_agent_id)
-            try:
-                await io.append(message)
-            except FileNotFoundError:
-                await io.create(
-                    {
-                        "version": self._MESSAGES_VERSION,
-                        "channel": "agent",
-                        "peer_agent_id": str(peer_agent_id),
-                    }
-                )
-                await io.append(message)
-            self._messages.setdefault(peer_agent_id, []).append(message)
+            await _finish_append(
+                self._append_message_locked(peer_agent_id, message)
+            )
+
+    async def _append_message_locked(
+        self,
+        peer_agent_id: uuid.UUID,
+        message: mdl.UserMessage | mdl.AgentMessage,
+    ) -> None:
+        io = self._io_for_chat(peer_agent_id)
+        try:
+            await io.append(message)
+        except FileNotFoundError:
+            await io.create(
+                {
+                    "version": self._MESSAGES_VERSION,
+                    "channel": "agent",
+                    "peer_agent_id": str(peer_agent_id),
+                }
+            )
+            await io.append(message)
+        self._messages.setdefault(peer_agent_id, []).append(message)
 
     @property
     def type(self) -> t.Literal["agent"]:
