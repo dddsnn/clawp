@@ -98,7 +98,6 @@ class Agent(file.InfoProvider):
             sess.Session,
             model_config=config.openrouter.model,
             message_sender=self._channel_router,
-            incoming_message_getter=self._channel_router.get_unread_messages,
             info_manager=file.InfoManager(self),
             provider=provider,
             mcp_client=self._mcp_client,

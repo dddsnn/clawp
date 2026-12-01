@@ -112,13 +112,7 @@ class TestSession:
             yield sessions
 
     @pytest.fixture
-    def incoming_getter(self):
-        return AsyncMock(return_value=[])
-
-    @pytest.fixture
-    async def session(
-        self, sessions_store, provider, sender, tool_client, incoming_getter
-    ):
+    async def session(self, sessions_store, provider, sender, tool_client):
         info_manager = Mock(spec=file.InfoManager)
         info_manager.missing_messages = AsyncMock(return_value=[])
         async with Session(
@@ -135,7 +129,6 @@ class TestSession:
             provider=provider,
             mcp_client=tool_client,
             active_chat=mdl.WebUiChatDescriptor(chat_id=""),
-            incoming_message_getter=incoming_getter,
         ) as session:
             yield session
 
@@ -413,13 +406,12 @@ class TestSession:
         assert await next(session.messages()).message.content == "retained"
 
     async def test_request_loop_stops_at_configured_bound(
-        self, session, provider, incoming_getter
+        self, session, provider
     ):
         provider.replies = [[lookup_call()] for _ in range(6)]
         async with await session.transaction() as tx:
             await tx.request_responses()
         assert len(provider.requests) == 5
-        assert incoming_getter.await_count == 5
 
     async def test_malformed_tool_arguments_become_correlated_error(
         self, session, provider, tool_client
@@ -737,60 +729,3 @@ class TestSession:
             for m in provider.requests[1]
             if isinstance(m, mdl.ToolMessage)
         ] == ["first", "second"]
-
-    async def test_incoming_message_follows_complete_tool_batch(
-        self, session, provider, tool_client, incoming_getter
-    ):
-        chat = mdl.WebUiChatDescriptor(chat_id="")
-        incoming = mdl.IncomingMessage(
-            chat=chat,
-            message=mdl.UserMessage(
-                metadata=mdl.WebUiChatMessageMetadata(
-                    chat=chat, time=we.Instant.now()
-                ),
-                content="arrived during tools",
-            ),
-        )
-        original = tool_client.call_tool
-
-        async def arrive_during_tool(*args):
-            incoming_getter.return_value = [incoming]
-            return await original(*args)
-
-        tool_client.call_tool = arrive_during_tool
-        calls = [
-            msg.ToolCall(
-                id=id,
-                function=msg.ToolCallFunction(name="lookup", arguments="{}"),
-            )
-            for id in ["first", "second"]
-        ]
-        provider.replies = [[msg.AgentMessageToolPart(calls)], []]
-        async with await session.transaction() as tx:
-            await tx.request_responses()
-        context = provider.requests[1]
-        assert [m.role for m in context] == [
-            "agent",
-            "tool",
-            "tool",
-            "system",
-            "user",
-        ]
-        assert [m.tool_call_id for m in context if m.role == "tool"] == [
-            "first",
-            "second",
-        ]
-        assert context[-1].content == "arrived during tools"
-
-    async def test_system_response_does_not_consume_channel_input(
-        self, session, provider, incoming_getter, sender, monkeypatch
-    ):
-        monkeypatch.setattr(
-            sender,
-            "make_outgoing_start_metadata",
-            chan.SystemChannel().make_outgoing_start_metadata,
-        )
-        provider.replies = [[]]
-        async with await session.system_channel_transaction() as tx:
-            await tx.request_responses()
-        incoming_getter.assert_not_awaited()

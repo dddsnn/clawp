@@ -237,10 +237,6 @@ class Session:
         provider: prov.Provider,
         mcp_client: tool.Client,
         active_chat: mdl.ChatDescriptor,
-        incoming_message_getter: cl_abc.Callable[
-            [mdl.ChatDescriptor], cl_abc.Awaitable[list[mdl.IncomingMessage]]
-        ]
-        | None = None,
     ) -> None:
         self._logger = logging.getLogger(type(self).__name__)
         self._session_seq = session_seq
@@ -251,7 +247,6 @@ class Session:
         self._provider = provider
         self._mcp_client = mcp_client
         self._active_chat = active_chat
-        self._incoming_message_getter = incoming_message_getter
         self._is_loaded = False
         self._state: mdl.SessionState = None  # pyright: ignore[reportAttributeAccessIssue]
         self._messages = []
@@ -455,19 +450,6 @@ class Session:
                 async with asyncio.timeout(
                     self._model_config.request_timeout.total("seconds")
                 ):
-                    # The inbox processor cannot acquire our transaction
-                    # while this loop runs. Drain the active chat between
-                    # rounds, after all preceding tool results, so retries
-                    # see arrivals that would otherwise keep blocking sends.
-                    if (
-                        self._incoming_message_getter is not None
-                        and self._active_chat.channel != "system"
-                    ):
-                        incoming = await self._incoming_message_getter(
-                            self._active_chat
-                        )
-                        for message in incoming:
-                            await self._append_incoming_message(message)
                     need_another_request = await self._request_response()
                     if not need_another_request:
                         break
