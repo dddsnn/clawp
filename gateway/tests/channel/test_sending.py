@@ -21,6 +21,7 @@
 import asyncio
 import collections.abc as cl_abc
 import dataclasses as dc
+import threading
 import uuid
 from unittest.mock import AsyncMock, Mock
 
@@ -263,6 +264,69 @@ class TestBuiltinSend:
         assert [m.message.content for m in await builtin_chat.read()] == [
             "pending write"
         ]
+
+    @pytest.mark.parametrize("cancel_by_timeout", [False, True])
+    async def test_cancel_after_write_preserves_cursor_alignment(
+        self, builtin_chat, monkeypatch, cancel_by_timeout
+    ):
+        channel = builtin_chat.channel
+        if isinstance(channel, chan.WebUiChannel):
+            io = channel._messages_io
+        else:
+            io = channel._io_for_chat(uuid.UUID(builtin_chat.chat.chat_id))
+        loop = asyncio.get_running_loop()
+        written = asyncio.Event()
+        worker_finished = asyncio.Event()
+        release_worker = threading.Event()
+        original = io._sync_append
+
+        def pause_after_write(model):
+            original(model)
+            loop.call_soon_threadsafe(written.set)
+            try:
+                assert release_worker.wait(5), "test did not release writer"
+            finally:
+                loop.call_soon_threadsafe(worker_finished.set)
+
+        monkeypatch.setattr(io, "_sync_append", pause_after_write)
+        timeout = asyncio.timeout(None)
+
+        async def send():
+            async with timeout:
+                await builtin_chat.send()
+
+        sending = asyncio.create_task(send())
+        try:
+            await written.wait()
+            if cancel_by_timeout:
+                timeout.reschedule(loop.time())
+            else:
+                sending.cancel()
+            # Let cancellation run while the real worker is still blocked.
+            checkpoint = asyncio.Event()
+            loop.call_soon(checkpoint.set)
+            await checkpoint.wait()
+        finally:
+            release_worker.set()
+        with pytest.raises(
+            TimeoutError if cancel_by_timeout else asyncio.CancelledError
+        ):
+            await sending
+        await worker_finished.wait()
+        monkeypatch.setattr(io, "_sync_append", original)
+        await builtin_chat.receive("new input")
+        assert [m.message.content for m in await builtin_chat.read()] == [
+            "new input"
+        ]
+        state = type(channel._state).model_validate_json(
+            channel._state.model_dump_json()
+        )
+        agent = channel._agent
+        await channel.stop()
+        channel._state = state
+        await channel.start(agent)
+        assert await builtin_chat.count() == 0
+        assert await builtin_chat.read() == []
 
     async def test_failed_append_keeps_pending_input(
         self, builtin_chat, monkeypatch
