@@ -15,6 +15,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with clawp. If not, see <https://www.gnu.org/licenses/>.
 
+import asyncio
 import pathlib
 import typing as t
 import uuid
@@ -129,6 +130,7 @@ class WebUiChannel(base.Channel):
         super().__init__("web_ui")
         self._state = state
         self._messages: list[mdl.UserMessage | mdl.AgentMessage] = []
+        self._append_lock = asyncio.Lock()
         self._messages_io = store.JsonlIO[mdl.Message](
             messages_dir / self._MESSAGES_FILE_NAME,
             pyd.TypeAdapter(mdl.Message),
@@ -181,17 +183,21 @@ class WebUiChannel(base.Channel):
     async def _append_message(
         self, message: mdl.UserMessage | mdl.AgentMessage
     ) -> None:
-        self._messages.append(message)
-        try:
-            await self._messages_io.append(message)
-        except FileNotFoundError:
-            await self._messages_io.create(
-                {
-                    "version": self._MESSAGES_VERSION,
-                    "channel": "web_ui",
-                }
-            )
-            await self._messages_io.append(message)
+        # Serialize create/retry as well as append, so concurrent first writes
+        # cannot race to create the file. Publish to memory only after writing,
+        # preserving the same order for persisted cursors and live readers.
+        async with self._append_lock:
+            try:
+                await self._messages_io.append(message)
+            except FileNotFoundError:
+                await self._messages_io.create(
+                    {
+                        "version": self._MESSAGES_VERSION,
+                        "channel": "web_ui",
+                    }
+                )
+                await self._messages_io.append(message)
+            self._messages.append(message)
 
     @property
     def type(self) -> t.Literal["web_ui"]:
@@ -310,6 +316,7 @@ class AgentChannel(base.Channel):
         self._messages: dict[
             uuid.UUID, list[mdl.UserMessage | mdl.AgentMessage]
         ] = {}
+        self._append_locks: dict[uuid.UUID, asyncio.Lock] = {}
         self._chat_ios: dict[
             uuid.UUID, store.JsonlIO[mdl.UserMessage | mdl.AgentMessage]
         ] = {}
@@ -393,19 +400,23 @@ class AgentChannel(base.Channel):
         peer_agent_id: uuid.UUID,
         message: mdl.UserMessage | mdl.AgentMessage,
     ) -> None:
-        self._messages.setdefault(peer_agent_id, []).append(message)
-        io = self._io_for_chat(peer_agent_id)
-        try:
-            await io.append(message)
-        except FileNotFoundError:
-            await io.create(
-                {
-                    "version": self._MESSAGES_VERSION,
-                    "channel": "agent",
-                    "peer_agent_id": str(peer_agent_id),
-                }
-            )
-            await io.append(message)
+        lock = self._append_locks.setdefault(peer_agent_id, asyncio.Lock())
+        # Keep each log's memory and disk order identical, including creation.
+        # This lock ends before send() delivers to another agent's channel.
+        async with lock:
+            io = self._io_for_chat(peer_agent_id)
+            try:
+                await io.append(message)
+            except FileNotFoundError:
+                await io.create(
+                    {
+                        "version": self._MESSAGES_VERSION,
+                        "channel": "agent",
+                        "peer_agent_id": str(peer_agent_id),
+                    }
+                )
+                await io.append(message)
+            self._messages.setdefault(peer_agent_id, []).append(message)
 
     @property
     def type(self) -> t.Literal["agent"]:

@@ -183,8 +183,9 @@ class TestBuiltinSend:
             "pending after send",
         ]
 
+    @pytest.mark.parametrize("incoming_first", [False, True])
     async def test_concurrent_first_writes_survive_reload(
-        self, builtin_chat, monkeypatch
+        self, builtin_chat, monkeypatch, incoming_first
     ):
         channel = builtin_chat.channel
         if isinstance(channel, chan.WebUiChannel):
@@ -205,13 +206,17 @@ class TestBuiltinSend:
             # Both operations start before the first append/create/retry can
             # complete. Use the real file IO lock, not simulated disk writes.
             async with io._lock:
-                sending = asyncio.create_task(builtin_chat.send())
+                operations = [
+                    builtin_chat.send(),
+                    builtin_chat.receive("concurrent input"),
+                ]
+                if incoming_first:
+                    operations.reverse()
+                first = asyncio.create_task(operations[0])
                 await entered.get()
-                receiving = asyncio.create_task(
-                    builtin_chat.receive("concurrent input")
-                )
+                second = asyncio.create_task(operations[1])
                 await entered.get()
-            await asyncio.gather(sending, receiving)
+            await asyncio.gather(first, second)
             async with asyncio.timeout(5):
                 assert (await published).message.content == "concurrent input"
         finally:
@@ -230,12 +235,34 @@ class TestBuiltinSend:
             history = channel._messages
         else:
             history = channel._messages[uuid.UUID(builtin_chat.chat.chat_id)]
-        assert [m.content for m in history] == ["reply", "concurrent input"]
+        expected = ["reply", "concurrent input"]
+        if incoming_first:
+            expected.reverse()
+        assert [m.content for m in history] == expected
         assert await builtin_chat.count() == 1
         assert [m.message.content for m in await builtin_chat.read()] == [
             "concurrent input"
         ]
         assert await builtin_chat.read() == []
+
+    async def test_input_is_not_consumed_before_persistence_finishes(
+        self, builtin_chat
+    ):
+        channel = builtin_chat.channel
+        if isinstance(channel, chan.WebUiChannel):
+            io = channel._messages_io
+        else:
+            io = channel._io_for_chat(uuid.UUID(builtin_chat.chat.chat_id))
+        async with io._lock:
+            receiving = asyncio.create_task(
+                builtin_chat.receive("pending write"), eager_start=True
+            )
+            assert await builtin_chat.count() == 0
+            assert await builtin_chat.read() == []
+        await receiving
+        assert [m.message.content for m in await builtin_chat.read()] == [
+            "pending write"
+        ]
 
     async def test_failed_append_keeps_pending_input(
         self, builtin_chat, monkeypatch

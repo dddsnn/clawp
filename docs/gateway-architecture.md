@@ -186,7 +186,11 @@ separate unread queues. The web UI and agent channels persist mixed
 incoming/outgoing logs; their existing read offsets still index those logs,
 but counts and retrieval consider only incoming entries after the offset.
 Sending leaves the offset unchanged, so outgoing entries in that suffix are
-normal and skipped on retrieval. No persisted-state migration is needed.
+normal and skipped on retrieval. Each mixed log serializes its complete
+append/create/retry operation and adds a message to live history only after
+persistence succeeds, keeping memory order and persisted cursor positions
+aligned. Per-peer append locks are released before agent-to-agent delivery.
+No persisted-state migration is needed.
 
 Automatic delivery waits for the current response/tool loop's transaction to
 finish. This preserves an uninterrupted work period (focus behavior), then
