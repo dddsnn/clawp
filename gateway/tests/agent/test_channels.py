@@ -180,7 +180,7 @@ class TestInbox:
             channel.stop.assert_awaited_once()
 
     @pytest.mark.parametrize("after_compaction", [False, True])
-    async def test_busy_arrival_is_read_before_retrying_guarded_send(
+    async def test_busy_arrival_is_deferred_until_current_work_finishes(
         self, make_agent, provider, monkeypatch, after_compaction
     ):
         inbox_processed = asyncio.Event()
@@ -217,7 +217,7 @@ class TestInbox:
             provider.requests.clear()
             provider.stream_agent_message = arrive_while_streaming
             provider.replies = [
-                [msg.AgentMessageContentPart(["stale response"])],
+                [msg.AgentMessageContentPart(["current response"])],
                 [msg.AgentMessageContentPart(["updated response"])],
                 *[[] for _ in range(5)],
             ]
@@ -228,9 +228,17 @@ class TestInbox:
                 m.content for m in provider.requests[1] if m.role == "user"
             ] == ["new instruction"]
             assert len(provider.requests) == 2
+            assert not any(
+                "error delivering" in content
+                for content in [
+                    await item.message.content
+                    for item in agent.messages()
+                    if item.message.role == "system"
+                ]
+            )
             assert [
                 await call.args[0].content for call in send.await_args_list
-            ] == ["stale response", "updated response"]
+            ] == ["current response", "updated response"]
             assert await web.num_unread_messages("") == 0
             assert [
                 await item.message.content

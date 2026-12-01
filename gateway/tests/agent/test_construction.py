@@ -104,7 +104,8 @@ class TestAgentConstruction:
         )
         await reopened.start(agent)
         try:
-            assert await reopened.num_unread_messages("") == 1
+            assert [m.content for m in reopened._messages] == ["hello"]
+            assert await reopened.num_unread_messages("") == 0
         finally:
             await reopened.stop()
 
