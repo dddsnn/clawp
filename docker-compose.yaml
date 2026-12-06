@@ -1,11 +1,11 @@
 services:
-  # Init container that just creates the ./clawp_files directory if it doesn't
-  # exist. Necessary because the mount via the top-level volumes element doesn't
-  # do this automatically.
+  # Init container that just creates the ${PWD}/clawp_files directory if it
+  # doesn't exist. Necessary because the mount via the top-level volumes element
+  # doesn't do this automatically.
   init-data-directory:
     image: "alpine:latest"
     volumes:
-      - "./clawp_files:/app/clawp_files/"
+      - "${PWD}/clawp_files:/app/clawp_files/"
     command: "chown 2000:2000 /app/clawp_files && chmod 711 /app/clawp_files"
 
   # Init container that generates SSH keys to be used in the shell sandbox.
@@ -56,9 +56,9 @@ services:
       target: "app"
     command: "clawp"
     volumes:
-      - "./config.yaml:/app/config.yaml"
+      - "${PWD}/config.yaml:/app/config.yaml"
       - "clawp-data:/app/clawp_files/"
-      - "./.secrets:/app/.secrets:ro"
+      - "${PWD}/secrets:/app/secrets:ro"
       - type: "volume"
         source: "sandbox-ssh-keys"
         volume:

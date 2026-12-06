@@ -1,6 +1,7 @@
+/clawp_envs/
 /clawp_files/
 /config.yaml
+/secrets/
 .coverage
 .envrc
-.secrets
 .zed

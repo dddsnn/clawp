@@ -32,11 +32,19 @@ components, data flow, and persistence model.
 
 #### Docker
 
-Use the `docker-compose.yaml` to, which expects a `config.yaml` in the root
-directory and mounts `clawp_files/` for data:
+Use the `docker-compose.yaml` to run gateway and web UI. It mounts a
+`config.yaml`, `clawp_files/` and `secrets/` from the current directory.
 
 ```
 docker compose up --build
+```
+
+If you need multiple environments from which to run Clawp, create
+`clawp_envs/<my_env_name>/` with `config.yaml`, `clawp_files/` and `secrets/`,
+`cd` into it and do
+
+```
+docker compose --project-name $(basename $(pwd)) up --build
 ```
 
 Run tests and linters with the `docker-compose.test.yaml`
