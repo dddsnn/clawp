@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with clawp. If not, see <https://www.gnu.org/licenses/>.
 
+import asyncio
+import collections.abc as cl_abc
 import pathlib
 import typing as t
 import uuid
@@ -29,6 +31,25 @@ from . import base
 
 if t.TYPE_CHECKING:
     from .. import agent as agt
+
+
+async def _finish_append(
+    operation: cl_abc.Coroutine[t.Any, t.Any, None],
+) -> None:
+    """Own a disk/live-history commit until IO settles, then cancel."""
+    task = asyncio.create_task(operation)
+    cancellation = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as e:
+            # JsonlIO's worker threads keep running after cancellation. Keep
+            # ownership (and the caller's append lock) until both the write
+            # and live-history update finish, even across repeated cancels.
+            cancellation = e
+    task.result()
+    if cancellation is not None:
+        raise cancellation
 
 
 class SystemChannel(base.Channel):
@@ -129,6 +150,7 @@ class WebUiChannel(base.Channel):
         super().__init__("web_ui")
         self._state = state
         self._messages: list[mdl.UserMessage | mdl.AgentMessage] = []
+        self._append_lock = asyncio.Lock()
         self._messages_io = store.JsonlIO[mdl.Message](
             messages_dir / self._MESSAGES_FILE_NAME,
             pyd.TypeAdapter(mdl.Message),
@@ -181,7 +203,15 @@ class WebUiChannel(base.Channel):
     async def _append_message(
         self, message: mdl.UserMessage | mdl.AgentMessage
     ) -> None:
-        self._messages.append(message)
+        # Serialize create/retry as well as append, so concurrent first writes
+        # cannot race to create the file. Publish to memory only after writing,
+        # preserving the same order for persisted cursors and live readers.
+        async with self._append_lock:
+            await _finish_append(self._append_message_locked(message))
+
+    async def _append_message_locked(
+        self, message: mdl.UserMessage | mdl.AgentMessage
+    ) -> None:
         try:
             await self._messages_io.append(message)
         except FileNotFoundError:
@@ -192,6 +222,7 @@ class WebUiChannel(base.Channel):
                 }
             )
             await self._messages_io.append(message)
+        self._messages.append(message)
 
     @property
     def type(self) -> t.Literal["web_ui"]:
@@ -217,7 +248,11 @@ class WebUiChannel(base.Channel):
 
     async def num_unread_messages(self, chat_id: str) -> int:
         self._assert_valid_chat_id(chat_id)
-        return len(self._messages) - self._read_offset
+        return sum(
+            1
+            for m in self._messages[self._read_offset :]
+            if isinstance(m, mdl.UserMessage)
+        )
 
     async def get_unread_messages(
         self, chat_id: str
@@ -228,10 +263,8 @@ class WebUiChannel(base.Channel):
         incoming_messages = []
         for m in unread_messages:
             if isinstance(m, mdl.AgentMessage):
-                self._logger.warning(
-                    "Skipping agent message that was part of unread messages, "
-                    "probably due to unclean shutdown."
-                )
+                # Outgoing history does not count as input, and sending does
+                # not advance the cursor past unread incoming messages.
                 continue
             incoming_messages.append(self._make_incoming_message(m))
         return incoming_messages
@@ -253,10 +286,7 @@ class WebUiChannel(base.Channel):
 
     async def send(self, message: msg.AgentMessage) -> None:
         chat_message = await message.model
-        if len(self._messages) != self._read_offset:
-            raise base.ChannelError("can't send if there are unread messages")
         await self._append_message(chat_message)
-        self._read_offset = len(self._messages)
 
     async def add_incoming_user_message(
         self, time: we.Instant, content: str
@@ -312,6 +342,7 @@ class AgentChannel(base.Channel):
         self._messages: dict[
             uuid.UUID, list[mdl.UserMessage | mdl.AgentMessage]
         ] = {}
+        self._append_locks: dict[uuid.UUID, asyncio.Lock] = {}
         self._chat_ios: dict[
             uuid.UUID, store.JsonlIO[mdl.UserMessage | mdl.AgentMessage]
         ] = {}
@@ -395,7 +426,19 @@ class AgentChannel(base.Channel):
         peer_agent_id: uuid.UUID,
         message: mdl.UserMessage | mdl.AgentMessage,
     ) -> None:
-        self._messages.setdefault(peer_agent_id, []).append(message)
+        lock = self._append_locks.setdefault(peer_agent_id, asyncio.Lock())
+        # Keep each log's memory and disk order identical, including creation.
+        # This lock ends before send() delivers to another agent's channel.
+        async with lock:
+            await _finish_append(
+                self._append_message_locked(peer_agent_id, message)
+            )
+
+    async def _append_message_locked(
+        self,
+        peer_agent_id: uuid.UUID,
+        message: mdl.UserMessage | mdl.AgentMessage,
+    ) -> None:
         io = self._io_for_chat(peer_agent_id)
         try:
             await io.append(message)
@@ -408,6 +451,7 @@ class AgentChannel(base.Channel):
                 }
             )
             await io.append(message)
+        self._messages.setdefault(peer_agent_id, []).append(message)
 
     @property
     def type(self) -> t.Literal["agent"]:
@@ -445,7 +489,9 @@ class AgentChannel(base.Channel):
         read_offset = self._get_read_offset(
             peer_agent.information.id, default=0
         )
-        return len(messages) - read_offset
+        return sum(
+            1 for m in messages[read_offset:] if isinstance(m, mdl.UserMessage)
+        )
 
     async def get_unread_messages(
         self, chat_id: str
@@ -460,10 +506,8 @@ class AgentChannel(base.Channel):
         incoming_messages = []
         for m in unread_messages:
             if isinstance(m, mdl.AgentMessage):
-                self._logger.warning(
-                    "Skipping agent message that was part of unread messages, "
-                    "probably due to unclean shutdown."
-                )
+                # Outgoing history does not count as input, and sending does
+                # not advance the cursor past unread incoming messages.
                 continue
             incoming_messages.append(self._make_incoming_message(m))
         return incoming_messages
@@ -496,14 +540,7 @@ class AgentChannel(base.Channel):
             )
         assert isinstance(recipient_channel, AgentChannel)
         chat_message = await message.model
-        messages = self._messages.setdefault(recipient.information.id, [])
-        read_offset = self._get_read_offset(
-            recipient.information.id, default=0
-        )
-        if len(messages) != read_offset:
-            raise base.ChannelError("can't send if there are unread messages")
         await self._append_message(recipient.information.id, chat_message)
-        self._set_read_offset(recipient.information.id, len(messages))
         await recipient_channel.add_incoming_agent_message(
             message, self._agent
         )

@@ -62,9 +62,12 @@ class Channel(MessageSender, file.InfoProvider, metaclass=abc.ABCMeta):
     party. It can iterate over incoming chat messages (from the user/outside),
     and send messages back.
 
-    A channel also maintains information on which messages have already been
-    read. Every call to get_unread_messages() will return only those messages
-    never returned by it before. Afterwards, they're marked as read.
+    A channel also maintains information on which incoming messages have
+    already been read. Every call to get_unread_messages() will return only
+    incoming messages never returned by it before. Afterwards, they're marked
+    as read. Sending is independent of reading: pending or concurrently
+    arriving input must remain unread after a send, whether it succeeds or
+    fails.
     """
 
     def __init__(self, channel_type: mdl.ChannelType) -> None:

@@ -179,8 +179,29 @@ an artificial `switch_chat` tool call. This reuses the normal tool semantics to
 change the active chat and append its unread messages.
 
 Channels own unread/read semantics. Calling `get_unread_messages()` consumes
-messages and updates the adapter's read marker. Adapters also prevent outgoing
-messages while unread input remains, preserving conversational ordering.
+incoming messages and updates the adapter's read marker. Sending does not
+require an empty inbox and never marks input read, including input arriving
+while a send is awaiting persistence or transport. GitHub and Matrix keep
+separate unread queues. The web UI and agent channels persist mixed
+incoming/outgoing logs; their existing read offsets still index those logs,
+but counts and retrieval consider only incoming entries after the offset.
+Sending leaves the offset unchanged, so outgoing entries in that suffix are
+normal and skipped on retrieval. Each mixed log serializes its complete
+append/create/retry operation and adds a message to live history only after
+persistence succeeds, keeping memory order and persisted cursor positions
+aligned. Once a local append starts, cancellation (including send timeout)
+is deferred until the owned disk/live-history commit settles: cancelling
+`to_thread` would not stop its worker write. The append lock remains held
+through that commit, including repeated cancellation, and cancellation is then
+propagated. This can extend the caller's timeout while local IO finishes; it
+does not make remote delivery atomic. Per-peer append locks are released before
+agent-to-agent delivery. No persisted-state migration is needed.
+
+Automatic delivery waits for the current response/tool loop's transaction to
+finish. This preserves an uninterrupted work period (focus behavior), then
+delivers queued input through the ordinary unread worker. `Session` does not
+poll channels. An explicit `switch_chat` tool may still retrieve input during
+work; focus behavior defers automatic delivery, not deliberate tool actions.
 
 ### Provider and tool loop
 
