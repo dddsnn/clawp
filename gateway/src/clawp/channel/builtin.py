@@ -249,8 +249,9 @@ class WebUiChannel(base.Channel):
     async def num_unread_messages(self, chat_id: str) -> int:
         self._assert_valid_chat_id(chat_id)
         return sum(
-            isinstance(m, mdl.UserMessage)
+            1
             for m in self._messages[self._read_offset :]
+            if isinstance(m, mdl.UserMessage)
         )
 
     async def get_unread_messages(
@@ -489,7 +490,7 @@ class AgentChannel(base.Channel):
             peer_agent.information.id, default=0
         )
         return sum(
-            isinstance(m, mdl.UserMessage) for m in messages[read_offset:]
+            1 for m in messages[read_offset:] if isinstance(m, mdl.UserMessage)
         )
 
     async def get_unread_messages(
